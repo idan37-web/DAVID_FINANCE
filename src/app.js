@@ -1,7 +1,7 @@
 import express from 'express';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { weekStart, weekEnd, isValidDateStr } from './week.js';
+import { weekStart, weekEnd, addDays, isValidDateStr } from './week.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -57,9 +57,35 @@ export function createApp(db) {
       ORDER BY e.created_at DESC, e.id DESC
     `),
     weeks: db.prepare('SELECT DISTINCT week_start FROM expenses ORDER BY week_start DESC'),
+    weekTotals: db.prepare(
+      'SELECT week_start, SUM(amount) AS total FROM expenses GROUP BY week_start'
+    ),
   };
 
   const round2 = (n) => Math.round(n * 100) / 100;
+
+  // פילוח הוצאות לפי קטגוריה עבור רשימת הוצאות נתונה.
+  function categoryBreakdown(expenses) {
+    const map = new Map();
+    for (const e of expenses) {
+      const cur = map.get(e.category_name) || { name: e.category_name, amount: 0, count: 0 };
+      cur.amount = round2(cur.amount + e.amount);
+      cur.count += 1;
+      map.set(e.category_name, cur);
+    }
+    return [...map.values()].sort((a, b) => b.amount - a.amount);
+  }
+
+  // מגמת הוצאות משק הבית ב-8 השבועות האחרונים (כולל שבועות ריקים, לרצף בגרף).
+  function weeklyTrend(current) {
+    const totals = Object.fromEntries(q.weekTotals.all().map((r) => [r.week_start, r.total]));
+    const out = [];
+    for (let i = 7; i >= 0; i--) {
+      const w = addDays(current, -7 * i);
+      out.push({ week: w, total: round2(totals[w] || 0) });
+    }
+    return out;
+  }
 
   function stateForWeek(week) {
     const currentWeek = weekStart();
@@ -83,6 +109,8 @@ export function createApp(db) {
       household,
       categories: q.categories.all(),
       expenses,
+      byCategory: categoryBreakdown(expenses),
+      trend: weeklyTrend(currentWeek),
       weeks: [...new Set([currentWeek, ...q.weeks.all().map((w) => w.week_start)])],
     };
   }
@@ -158,26 +186,38 @@ export function createApp(db) {
     res.json({ ok: true });
   });
 
-  // דוח שבועי כקובץ CSV (נפתח באקסל, כולל BOM לעברית).
+  // דוח שבועי כקובץ CSV מאורגן בסקשנים (נפתח באקסל, כולל BOM לעברית).
   app.get('/api/report.csv', (req, res) => {
     const week = req.query.week ?? weekStart();
     if (!isValidDateStr(week)) return res.status(400).json({ error: 'תאריך שבוע לא תקין' });
-    const state = stateForWeek(week);
+    const s = stateForWeek(week);
+    const esc = (v) => `"${String(v).replaceAll('"', '""')}"`;
+    const row = (...cells) => cells.map(esc).join(',');
+    const pct = (v) => (s.household.spent > 0 ? Math.round((v / s.household.spent) * 100) + '%' : '0%');
 
-    const escape = (v) => `"${String(v).replaceAll('"', '""')}"`;
     const lines = [
-      ['תאריך', 'משתמש', 'קטגוריה', 'סכום', 'הערה'].map(escape).join(','),
-      ...state.expenses.map((e) =>
-        [e.created_at, e.user_name, e.category_name, e.amount, e.note].map(escape).join(',')
-      ),
+      row('דוח הוצאות שבועי'),
+      row('שבוע', `${week} עד ${s.week.end}`),
       '',
-      ...state.users.map((u) =>
-        [`סה"כ ${u.name}`, '', '', u.spent, `נשאר: ${u.remaining}`].map(escape).join(',')
-      ),
-      [`סה"כ משק הבית`, '', '', state.household.spent, `נשאר: ${state.household.remaining}`]
-        .map(escape)
-        .join(','),
+      row('סיכום משק הבית'),
+      row('תקציב', s.household.budget),
+      row('סך הוצאות', s.household.spent),
+      row('נותר', s.household.remaining),
+      '',
+      row('פילוח לפי קטגוריה', 'סכום', 'אחוז', 'מספר הוצאות'),
+      ...s.byCategory.map((c) => row(c.name, c.amount, pct(c.amount), c.count)),
     ];
+
+    for (const u of s.users) {
+      const items = s.expenses.filter((e) => e.user_id === u.id);
+      lines.push(
+        '',
+        row(`פירוט: ${u.name}`, `תקציב ${u.weekly_budget}`, `הוצא ${u.spent}`, `נותר ${u.remaining}`),
+        row('תאריך', 'קטגוריה', 'סכום', 'הערה'),
+        ...items.map((e) => row(e.created_at, e.category_name, e.amount, e.note))
+      );
+      if (items.length === 0) lines.push(row('אין הוצאות'));
+    }
 
     res.set({
       'Content-Type': 'text/csv; charset=utf-8',
@@ -186,5 +226,107 @@ export function createApp(db) {
     res.send('﻿' + lines.join('\r\n'));
   });
 
+  // דוח שבועי כעמוד HTML מעוצב וניתן להדפסה / שמירה כ-PDF.
+  app.get('/api/report.html', (req, res) => {
+    const week = req.query.week ?? weekStart();
+    if (!isValidDateStr(week)) return res.status(400).json({ error: 'תאריך שבוע לא תקין' });
+    res.set('Content-Type', 'text/html; charset=utf-8');
+    res.send(renderReportHtml(stateForWeek(week)));
+  });
+
   return app;
+}
+
+// ----- בניית דוח HTML מעוצב -----
+function renderReportHtml(s) {
+  const esc = (v) =>
+    String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const nis = (n) => '₪' + Number(n).toLocaleString('he-IL', { maximumFractionDigits: 2 });
+  const fmtDate = (iso) => new Date(`${iso}T00:00:00`).toLocaleDateString('he-IL', { day: 'numeric', month: 'long', year: 'numeric' });
+  const fmtDT = (iso) => new Date(iso.replace(' ', 'T') + 'Z').toLocaleString('he-IL', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+  const pct = (v) => (s.household.spent > 0 ? (v / s.household.spent) * 100 : 0);
+  const PALETTE = ['#3d4a2c', '#8b9a5b', '#b5894a', '#6b8e7a', '#c0603f', '#a6a15c', '#7c6a9c', '#9b9684'];
+
+  const catRows = s.byCategory
+    .map((c, i) => `
+      <tr>
+        <td><span class="dot" style="background:${PALETTE[i % PALETTE.length]}"></span>${esc(c.name)}</td>
+        <td class="num">${nis(c.amount)}</td>
+        <td class="num">${Math.round(pct(c.amount))}%</td>
+        <td class="num">${c.count}</td>
+      </tr>`)
+    .join('');
+
+  const userSections = s.users
+    .map((u) => {
+      const items = s.expenses.filter((e) => e.user_id === u.id);
+      const rows = items.length
+        ? items.map((e) => `<tr><td>${fmtDT(e.created_at)}</td><td>${esc(e.category_name)}</td><td class="num">${nis(e.amount)}</td><td>${esc(e.note) || '—'}</td></tr>`).join('')
+        : '<tr><td colspan="4" class="muted">אין הוצאות השבוע</td></tr>';
+      return `
+        <section class="user-block">
+          <h2>${esc(u.name)}</h2>
+          <div class="mini-summary">
+            <span>תקציב: <b>${nis(u.weekly_budget)}</b></span>
+            <span>הוצא: <b class="spent">${nis(u.spent)}</b></span>
+            <span>נותר: <b class="rem">${nis(u.remaining)}</b></span>
+          </div>
+          <table>
+            <thead><tr><th>מתי</th><th>קטגוריה</th><th>סכום</th><th>הערה</th></tr></thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </section>`;
+    })
+    .join('');
+
+  return `<!DOCTYPE html>
+<html lang="he" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>דוח הוצאות ${esc(s.week.start)}</title>
+<style>
+  :root{--ink:#2c3220;--muted:#9b9684;--line:#e7e3d6;--brand:#3d4a2c;--sage:#8b9a5b;--bg:#f3f0e7;--card:#fbf9f3;--spent:#b5654a;--rem:#5e7d43}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font-family:"Segoe UI","Noto Sans Hebrew",Arial,sans-serif;line-height:1.6;padding:24px}
+  .sheet{max-width:820px;margin:0 auto;background:var(--card);border-radius:20px;padding:32px;box-shadow:0 6px 24px rgba(60,60,40,.08)}
+  header{border-bottom:2px solid var(--brand);padding-bottom:16px;margin-bottom:24px;display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:8px}
+  h1{margin:0;font-size:1.7rem;color:var(--brand)}
+  .sub{color:var(--muted);font-size:.95rem}
+  .cards{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:28px}
+  .kpi{background:var(--bg);border-radius:14px;padding:16px;text-align:center}
+  .kpi .l{font-size:.82rem;color:var(--muted)}
+  .kpi .v{font-size:1.6rem;font-weight:800}
+  .kpi .v.spent{color:var(--spent)} .kpi .v.rem{color:var(--rem)}
+  h2{font-size:1.15rem;color:var(--brand);margin:0 0 10px;border-inline-start:4px solid var(--sage);padding-inline-start:10px}
+  table{width:100%;border-collapse:collapse;margin-bottom:8px;font-size:.92rem}
+  th,td{text-align:right;padding:9px 8px;border-bottom:1px solid var(--line)}
+  th{color:var(--muted);font-weight:600;font-size:.82rem}
+  td.num,th.num{text-align:left;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-inline-start:8px;vertical-align:middle}
+  .user-block{margin-top:26px}
+  .mini-summary{display:flex;gap:18px;flex-wrap:wrap;color:var(--muted);font-size:.9rem;margin-bottom:8px}
+  .mini-summary b{color:var(--ink)} .mini-summary .spent{color:var(--spent)} .mini-summary .rem{color:var(--rem)}
+  .muted{color:var(--muted);text-align:center}
+  .print-btn{display:inline-block;margin:0 auto 20px;background:var(--brand);color:#fff;border:none;padding:11px 22px;border-radius:999px;font-size:1rem;cursor:pointer;font-family:inherit}
+  .toolbar{text-align:center}
+  @media print{body{background:#fff;padding:0}.sheet{box-shadow:none;border-radius:0;max-width:none}.no-print{display:none}}
+</style></head>
+<body>
+  <div class="toolbar no-print"><button class="print-btn" onclick="window.print()">🖨️ הדפסה / שמירה כ-PDF</button></div>
+  <div class="sheet">
+    <header>
+      <div><h1>דוח הוצאות שבועי</h1><div class="sub">${fmtDate(s.week.start)} – ${fmtDate(s.week.end)}</div></div>
+      <div class="sub">הופק: ${new Date().toLocaleDateString('he-IL')}</div>
+    </header>
+    <div class="cards">
+      <div class="kpi"><div class="l">תקציב</div><div class="v">${nis(s.household.budget)}</div></div>
+      <div class="kpi"><div class="l">סך הוצאות</div><div class="v spent">${nis(s.household.spent)}</div></div>
+      <div class="kpi"><div class="l">נותר</div><div class="v rem">${nis(s.household.remaining)}</div></div>
+    </div>
+    <h2>פילוח לפי קטגוריה</h2>
+    <table>
+      <thead><tr><th>קטגוריה</th><th class="num">סכום</th><th class="num">אחוז</th><th class="num">הוצאות</th></tr></thead>
+      <tbody>${catRows || '<tr><td colspan="4" class="muted">אין הוצאות השבוע</td></tr>'}</tbody>
+    </table>
+    ${userSections}
+  </div>
+</body></html>`;
 }

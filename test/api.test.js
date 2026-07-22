@@ -35,6 +35,30 @@ test('מצב התחלתי: שני משתמשים, תקציב מלא, בלי הו
     assert.equal(body.expenses.length, 0);
     assert.ok(body.categories.length >= 1);
     assert.equal(body.week.isCurrent, true);
+    // שדות חדשים לגרפים
+    assert.deepEqual(body.byCategory, []);
+    assert.equal(body.trend.length, 8, 'מגמה של 8 שבועות');
+    assert.equal(body.trend.at(-1).total, 0);
+  } finally {
+    await app.close();
+  }
+});
+
+test('פילוח קטגוריות ומגמה מתעדכנים אחרי הוצאה', async () => {
+  const app = await boot();
+  try {
+    const { body: init } = await app.call('/api/state');
+    const [cat1, cat2] = init.categories;
+    await app.call('/api/expenses', { method: 'POST', body: JSON.stringify({ user_id: 1, category_id: cat1.id, amount: 100 }) });
+    await app.call('/api/expenses', { method: 'POST', body: JSON.stringify({ user_id: 2, category_id: cat1.id, amount: 50 }) });
+    await app.call('/api/expenses', { method: 'POST', body: JSON.stringify({ user_id: 1, category_id: cat2.id, amount: 30 }) });
+
+    const { body } = await app.call('/api/state');
+    assert.equal(body.byCategory.length, 2);
+    assert.equal(body.byCategory[0].name, cat1.name, 'הקטגוריה הגדולה ביותר ראשונה');
+    assert.equal(body.byCategory[0].amount, 150);
+    assert.equal(body.byCategory[0].count, 2);
+    assert.equal(body.trend.at(-1).total, 180, 'סך המגמה לשבוע הנוכחי');
   } finally {
     await app.close();
   }
@@ -164,6 +188,54 @@ test('דוח CSV מכיל BOM וכותרות בעברית', async () => {
     const text = new TextDecoder('utf-8').decode(bytes);
     assert.ok(text.includes('קטגוריה'));
     assert.ok(text.includes('42'));
+    assert.ok(text.includes('סיכום משק הבית'), 'הדוח מאורגן בסקשנים');
+    assert.ok(text.includes('פילוח לפי קטגוריה'));
+  } finally {
+    await app.close();
+  }
+});
+
+test('דוח HTML מעוצב מוחזר עם הנתונים', async () => {
+  const app = await boot();
+  try {
+    const { body: init } = await app.call('/api/state');
+    await app.call('/api/expenses', {
+      method: 'POST',
+      body: JSON.stringify({ user_id: 1, category_id: init.categories[0].id, amount: 77, note: 'בדיקת HTML' }),
+    });
+    const res = await fetch(`${app.base}/api/report.html?week=${weekStart()}`);
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-type'), /text\/html/);
+    const html = await res.text();
+    assert.ok(html.includes('דוח הוצאות שבועי'));
+    assert.ok(html.includes('פילוח לפי קטגוריה'));
+    assert.ok(html.includes('בדיקת HTML'));
+    assert.ok(html.includes('window.print'), 'כולל כפתור הדפסה');
+  } finally {
+    await app.close();
+  }
+});
+
+test('דוח עם תאריך שבוע לא תקין נדחה', async () => {
+  const app = await boot();
+  try {
+    const csv = await fetch(`${app.base}/api/report.csv?week=bad`);
+    assert.equal(csv.status, 400);
+    const html = await fetch(`${app.base}/api/report.html?week=bad`);
+    assert.equal(html.status, 400);
+  } finally {
+    await app.close();
+  }
+});
+
+test('עדכון שם משתמש נשמר', async () => {
+  const app = await boot();
+  try {
+    const upd = await app.call('/api/users/1', { method: 'PUT', body: JSON.stringify({ name: 'דנה' }) });
+    assert.equal(upd.status, 200);
+    const { body } = await app.call('/api/state');
+    assert.equal(body.users.find((u) => u.id === 1).name, 'דנה');
+    assert.equal(body.users.find((u) => u.id === 1).weekly_budget, 1000, 'התקציב נשמר כשמעדכנים רק שם');
   } finally {
     await app.close();
   }
