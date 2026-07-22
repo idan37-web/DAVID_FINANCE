@@ -1,0 +1,28 @@
+# הגדרת פריסה אוטומטית ל-Render (Blueprint).
+# מדריך שלב-אחר-שלב נמצא בקובץ DEPLOY.md.
+services:
+  - type: web
+    name: david-finance
+    runtime: node
+    plan: free
+    region: frankfurt
+    buildCommand: npm install
+    startCommand: npm start
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      # מיקום קובץ בסיס הנתונים. כדי לשמור נתונים לצמיתות ראו DEPLOY.md
+      # (הוספת "disk" ושינוי הערך ל-/var/data/finance.db).
+      - key: DB_PATH
+        value: data/finance.db
+      - key: TZ
+        value: Asia/Jerusalem
+
+    # --- שמירת נתונים קבועה (אופציונלי, דורש תוכנית בתשלום) ---
+    # הסירו את סימני ההערה מ-4 השורות הבאות, ושנו את DB_PATH ל-/var/data/finance.db,
+    # כדי שההוצאות יישמרו גם אחרי פריסה מחדש או הפעלה מחדש של השרת:
+    # disk:
+    #   name: finance-data
+    #   mountPath: /var/data
+    #   sizeGB: 1
