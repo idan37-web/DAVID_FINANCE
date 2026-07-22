@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>ניהול תקציב משק הבית</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <header>
+      <h1>💰 תקציב משק הבית</h1>
+      <div id="week-banner" class="week-banner"></div>
+    </header>
+
+    <main>
+      <!-- סקירת משק הבית -->
+      <section class="card household">
+        <h2>סך הכל השבוע</h2>
+        <div class="household-grid">
+          <div class="stat"><span class="label">תקציב</span><span id="hh-budget" class="value">—</span></div>
+          <div class="stat"><span class="label">הוצאות</span><span id="hh-spent" class="value spent">—</span></div>
+          <div class="stat"><span class="label">נותר</span><span id="hh-remaining" class="value remaining">—</span></div>
+        </div>
+        <div class="bar"><div id="hh-bar" class="bar-fill"></div></div>
+      </section>
+
+      <!-- כרטיסי משתמשים (בזמן אמת) -->
+      <section id="users" class="users-grid"></section>
+
+      <!-- בחירת משתמש פעיל + הוספת הוצאה -->
+      <section class="card">
+        <h2>הוספת הוצאה</h2>
+        <div class="user-picker">
+          <span class="label">אני:</span>
+          <div id="user-tabs" class="tabs"></div>
+        </div>
+        <form id="expense-form" class="expense-form">
+          <label>
+            סכום (₪)
+            <input id="amount" type="number" inputmode="decimal" min="0.01" step="0.01" required />
+          </label>
+          <label>
+            קטגוריה
+            <select id="category" required></select>
+          </label>
+          <label class="grow">
+            הערה (רשות)
+            <input id="note" type="text" maxlength="200" placeholder="תיאור קצר" />
+          </label>
+          <button type="submit">הוסף הוצאה</button>
+        </form>
+        <p id="form-error" class="error" hidden></p>
+      </section>
+
+      <!-- פירוט הוצאות השבוע -->
+      <section class="card">
+        <div class="row-between">
+          <h2>פירוט הוצאות</h2>
+          <div class="week-nav">
+            <label>
+              שבוע:
+              <select id="week-select"></select>
+            </label>
+            <a id="report-link" class="btn-secondary" href="#">⬇️ ייצוא דוח (CSV)</a>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>מתי</th><th>משתמש</th><th>קטגוריה</th><th>סכום</th><th>הערה</th><th></th></tr>
+            </thead>
+            <tbody id="expenses-body"></tbody>
+          </table>
+        </div>
+        <p id="empty-expenses" class="muted" hidden>אין הוצאות בשבוע זה.</p>
+      </section>
+
+      <!-- הגדרות: קטגוריות ותקציבים -->
+      <section class="card settings">
+        <h2>הגדרות</h2>
+        <div class="settings-grid">
+          <div>
+            <h3>תקציב שבועי למשתמש</h3>
+            <div id="budgets"></div>
+          </div>
+          <div>
+            <h3>הוספת קטגוריה</h3>
+            <form id="category-form" class="inline-form">
+              <input id="new-category" type="text" maxlength="40" placeholder="שם קטגוריה" required />
+              <button type="submit">הוסף</button>
+            </form>
+            <p id="category-error" class="error" hidden></p>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <div id="toast" class="toast" hidden></div>
+    <script src="app.js"></script>
+  </body>
+</html>
