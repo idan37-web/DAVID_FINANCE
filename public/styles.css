@@ -63,6 +63,7 @@ main { padding: 8px 16px; display: grid; gap: 16px; }
   padding: 20px;
   box-shadow: var(--shadow);
   scroll-margin-top: 16px;
+  position: relative;
 }
 .card h2 { margin: 0 0 14px; font-size: 1.1rem; font-weight: 700; }
 .card h3 { margin: 20px 0 10px; font-size: 0.9rem; color: var(--muted); font-weight: 600; }
@@ -95,11 +96,12 @@ main { padding: 8px 16px; display: grid; gap: 16px; }
   padding: 16px;
   box-shadow: var(--shadow);
   position: relative;
-  overflow: hidden;
+  /* overflow גלוי כדי שהצ'יפ המרחף (float-chip) לא ייחתך */
 }
 .user-card::before {
   content: ""; position: absolute; inset-block-start: 0; inset-inline-start: 0;
   width: 100%; height: 4px; background: var(--accent, var(--brand-2));
+  border-radius: var(--radius) var(--radius) 0 0;
 }
 .user-card .u-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
 .user-card .avatar {
@@ -112,6 +114,117 @@ main { padding: 8px 16px; display: grid; gap: 16px; }
 .user-card .u-remaining { font-size: 1.6rem; font-weight: 800; }
 .user-card .u-remaining.neg { color: var(--spent); }
 .user-card .u-sub { font-size: 0.75rem; color: var(--muted); margin-top: 2px; }
+
+/* ----- התראות תקציב ----- */
+.hero-alert {
+  margin-top: 12px;
+  background: rgba(255, 255, 255, 0.14);
+  padding: 9px 13px;
+  border-radius: 10px;
+  font-size: 0.85rem;
+  line-height: 1.45;
+}
+.hero-alert.over { background: rgba(214, 108, 70, 0.4); font-weight: 700; }
+
+.alert-chip {
+  margin-top: 8px;
+  background: #f4e8cf;
+  color: #8a6d1f;
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: 999px;
+  display: inline-block;
+}
+.alert-chip.over { background: #f4dcd1; color: #a34327; }
+.user-card.over::before { background: var(--spent); }
+
+/* ----- אנימציית כסף יורד ----- */
+.float-chip {
+  position: absolute;
+  top: 18px;
+  inset-inline-end: 20px;
+  font-weight: 800;
+  font-size: 1.05rem;
+  pointer-events: none;
+  z-index: 5;
+  animation: floatUp 1.45s ease-out forwards;
+}
+.float-chip.down { color: var(--spent); }
+.float-chip.up { color: var(--rem); }
+.hero .float-chip.down, #sec-overview .float-chip.down { color: #f3c5ac; }
+.hero .float-chip.up, #sec-overview .float-chip.up { color: #cfe3b8; }
+@keyframes floatUp {
+  0% { opacity: 0; transform: translateY(8px) scale(0.85); }
+  18% { opacity: 1; transform: translateY(0) scale(1.05); }
+  30% { transform: translateY(-4px) scale(1); }
+  100% { opacity: 0; transform: translateY(-46px); }
+}
+
+/* ----- השוואה לשבוע קודם ----- */
+.insight {
+  background: var(--tint);
+  border-radius: 12px;
+  padding: 11px 14px;
+  font-size: 0.88rem;
+  margin-bottom: 10px;
+  line-height: 1.65;
+}
+.cmp-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 2px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.86rem;
+}
+.cmp-row:last-child { border-bottom: none; }
+.cmp-row .lg-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cmp-vals { display: flex; flex-direction: column; align-items: flex-end; line-height: 1.3; }
+.cmp-prev { color: var(--muted); font-size: 0.72rem; }
+.delta { font-weight: 700; font-size: 0.75rem; padding: 3px 9px; border-radius: 999px; white-space: nowrap; }
+.delta.up { background: #f4dcd1; color: #a34327; }
+.delta.down { background: #e2ead2; color: #4e6b33; }
+.delta.new { background: var(--tint); color: var(--brand); }
+.delta.same { background: var(--card-soft); color: var(--muted); }
+
+/* ----- ארכיון שבועות ----- */
+.hist-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 13px;
+  background: var(--card-soft);
+  border-radius: 12px;
+  margin-bottom: 8px;
+  cursor: pointer;
+  font-size: 0.84rem;
+  flex-wrap: wrap;
+  transition: background 0.15s;
+}
+.hist-row:hover { background: var(--tint); }
+.hist-dates { font-weight: 700; min-width: 84px; }
+.hist-mid { flex: 1; color: var(--muted); white-space: nowrap; }
+.hist-mid b { color: var(--ink); }
+.hist-rem { font-weight: 700; color: var(--rem); white-space: nowrap; }
+.hist-rem.neg { color: var(--spent); }
+.hist-report { text-decoration: none; font-size: 1.05rem; }
+
+/* ----- מתג העברת יתרה ----- */
+.toggle-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 0.9rem;
+  background: var(--card-soft);
+  border-radius: 12px;
+  padding: 13px 14px;
+  cursor: pointer;
+}
+.toggle-row input { width: auto; accent-color: var(--brand); transform: scale(1.3); cursor: pointer; }
+.setting-hint { font-size: 0.78rem; color: var(--muted); margin: 7px 2px 0; }
+
+.u-sub.carry { color: var(--rem); font-weight: 600; }
 
 /* ----- גרפים ----- */
 .chart-block { margin-top: 16px; }

@@ -42,6 +42,70 @@ export function createApp(db) {
 
   const round2 = (n) => Math.round(n * 100) / 100;
 
+  async function getSetting(key, fallback) {
+    const row = await db.get('SELECT value FROM settings WHERE key = ?', [key]);
+    return row ? row.value : fallback;
+  }
+
+  // מחשב לכל שבוע (מהשבוע הראשון עם נתונים ועד היום) את התקציב, ההוצאות
+  // והיתרה של כל משתמש. כשהעברת יתרה (carry-over) פעילה, יתרת שבוע אחד
+  // מצטרפת לתקציב השבוע הבא - לכן החישוב הולך בשרשרת מההתחלה.
+  async function weekFinances(targetWeek) {
+    const currentWeek = weekStart();
+    const carryEnabled = (await getSetting('carry_over', '0')) === '1';
+    const users = await db.all('SELECT id, name, weekly_budget FROM users ORDER BY id');
+
+    // מקבע את תקציבי השבוע הנוכחי, כדי ששבועות עבר יישארו עם התקציב שהיה בהם.
+    for (const u of users) {
+      await db.run(
+        `INSERT INTO week_budgets (week_start, user_id, budget) VALUES (?, ?, ?)
+         ON CONFLICT(week_start, user_id) DO UPDATE SET budget = excluded.budget`,
+        [currentWeek, u.id, u.weekly_budget]
+      );
+    }
+
+    const spentRows = await db.all(
+      'SELECT user_id, week_start, SUM(amount) AS total FROM expenses GROUP BY user_id, week_start'
+    );
+    const snapRows = await db.all('SELECT week_start, user_id, budget FROM week_budgets');
+    const spentMap = new Map(spentRows.map((r) => [`${r.week_start}|${r.user_id}`, r.total]));
+    const snapMap = new Map(snapRows.map((r) => [`${r.week_start}|${r.user_id}`, r.budget]));
+
+    const allWeeks = [
+      ...new Set([
+        ...spentRows.map((r) => r.week_start),
+        ...snapRows.map((r) => r.week_start),
+        targetWeek,
+        currentWeek,
+      ]),
+    ].sort();
+    const firstWeek = allWeeks[0];
+    const lastWeek = allWeeks[allWeeks.length - 1];
+
+    const byWeek = new Map();
+    const carry = Object.fromEntries(users.map((u) => [u.id, 0]));
+    // מגבלת בטיחות: עד 5 שנים של שבועות, כדי שהלולאה תמיד תסתיים.
+    for (let w = firstWeek, guard = 0; w <= lastWeek && guard < 260; w = addDays(w, 7), guard++) {
+      const perUser = {};
+      for (const u of users) {
+        const base = snapMap.get(`${w}|${u.id}`) ?? u.weekly_budget;
+        const total = round2(base + (carryEnabled ? carry[u.id] : 0));
+        const spent = round2(spentMap.get(`${w}|${u.id}`) ?? 0);
+        const remaining = round2(total - spent);
+        perUser[u.id] = {
+          base: round2(base),
+          carry: carryEnabled ? round2(total - base) : 0,
+          total,
+          spent,
+          remaining,
+        };
+        carry[u.id] = remaining;
+      }
+      byWeek.set(w, perUser);
+    }
+    return { users, byWeek, carryEnabled, currentWeek };
+  }
+
   // פילוח הוצאות לפי קטגוריה עבור רשימת הוצאות נתונה.
   function categoryBreakdown(expenses) {
     const map = new Map();
@@ -69,7 +133,8 @@ export function createApp(db) {
   }
 
   async function stateForWeek(week) {
-    const currentWeek = weekStart();
+    const fin = await weekFinances(week);
+    const currentWeek = fin.currentWeek;
     const expenses = await db.all(
       `SELECT e.id, e.user_id, e.category_id, e.amount, e.note, e.created_at,
               u.name AS user_name, c.name AS category_name
@@ -80,21 +145,69 @@ export function createApp(db) {
        ORDER BY e.created_at DESC, e.id DESC`,
       [week]
     );
-    const users = (await db.all('SELECT id, name, weekly_budget FROM users ORDER BY id')).map(
-      (u) => {
-        const spent = round2(
-          expenses.filter((e) => e.user_id === u.id).reduce((sum, e) => sum + e.amount, 0)
-        );
-        return { ...u, spent, remaining: round2(u.weekly_budget - spent) };
-      }
-    );
+
+    const wf = fin.byWeek.get(week) ?? {};
+    const users = fin.users.map((u) => {
+      const f = wf[u.id] ?? {
+        base: u.weekly_budget, carry: 0, total: u.weekly_budget, spent: 0, remaining: u.weekly_budget,
+      };
+      return {
+        id: u.id,
+        name: u.name,
+        weekly_budget: u.weekly_budget, // התקציב הבסיסי הנוכחי (למסך ההגדרות)
+        base_budget: f.base,            // התקציב הבסיסי של השבוע המוצג
+        carry: f.carry,                 // העברה משבוע קודם (0 כשהתכונה כבויה)
+        budget_total: f.total,          // התקציב בפועל לשבוע = בסיס + העברה
+        spent: f.spent,
+        remaining: f.remaining,
+      };
+    });
     const household = {
-      budget: round2(users.reduce((s, u) => s + u.weekly_budget, 0)),
+      budget: round2(users.reduce((s, u) => s + u.budget_total, 0)),
       spent: round2(users.reduce((s, u) => s + u.spent, 0)),
     };
     household.remaining = round2(household.budget - household.spent);
 
-    const weekRows = await db.all('SELECT DISTINCT week_start FROM expenses ORDER BY week_start DESC');
+    // השוואה לשבוע שקדם לשבוע המוצג.
+    const prevWeek = addDays(week, -7);
+    const prevCats = await db.all(
+      `SELECT c.name, SUM(e.amount) AS amount
+       FROM expenses e JOIN categories c ON c.id = e.category_id
+       WHERE e.week_start = ? GROUP BY c.name`,
+      [prevWeek]
+    );
+    const byCategory = categoryBreakdown(expenses);
+    const prevMap = Object.fromEntries(prevCats.map((c) => [c.name, round2(c.amount)]));
+    const curMap = Object.fromEntries(byCategory.map((c) => [c.name, c.amount]));
+    const comparison = {
+      previousWeek: prevWeek,
+      total: {
+        current: household.spent,
+        previous: round2(prevCats.reduce((s, c) => s + c.amount, 0)),
+      },
+      categories: [...new Set([...Object.keys(curMap), ...Object.keys(prevMap)])]
+        .map((name) => ({ name, current: curMap[name] || 0, previous: prevMap[name] || 0 }))
+        .sort((a, b) => b.current + b.previous - (a.current + a.previous)),
+    };
+
+    // ארכיון: שבועות קודמים עם פעילות, מהחדש לישן.
+    const expenseWeeks = (
+      await db.all('SELECT DISTINCT week_start FROM expenses ORDER BY week_start DESC')
+    ).map((r) => r.week_start);
+    const history = expenseWeeks
+      .filter((w) => w !== currentWeek)
+      .slice(0, 12)
+      .map((w) => {
+        const f = fin.byWeek.get(w) ?? {};
+        const vals = fin.users.map((u) => f[u.id]).filter(Boolean);
+        return {
+          week: w,
+          end: weekEnd(w),
+          budget: round2(vals.reduce((s, v) => s + v.total, 0)),
+          spent: round2(vals.reduce((s, v) => s + v.spent, 0)),
+          remaining: round2(vals.reduce((s, v) => s + v.remaining, 0)),
+        };
+      });
 
     return {
       week: { start: week, end: weekEnd(week), isCurrent: week === currentWeek },
@@ -103,9 +216,12 @@ export function createApp(db) {
       household,
       categories: await db.all('SELECT id, name FROM categories ORDER BY name'),
       expenses,
-      byCategory: categoryBreakdown(expenses),
+      byCategory,
       trend: await weeklyTrend(currentWeek),
-      weeks: [...new Set([currentWeek, ...weekRows.map((w) => w.week_start)])],
+      weeks: [...new Set([currentWeek, ...expenseWeeks])],
+      comparison,
+      history,
+      settings: { carry_over: fin.carryEnabled },
     };
   }
 
@@ -185,6 +301,20 @@ export function createApp(db) {
     res.json({ ok: true });
   }));
 
+  // עדכון הגדרות משק הבית (כרגע: העברת יתרה בין שבועות).
+  app.put('/api/settings', wrap(async (req, res) => {
+    if (typeof req.body?.carry_over !== 'boolean') {
+      return res.status(400).json({ error: 'הגדרה לא תקינה' });
+    }
+    await db.run(
+      `INSERT INTO settings (key, value) VALUES ('carry_over', ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      [req.body.carry_over ? '1' : '0']
+    );
+    broadcast();
+    res.json({ ok: true });
+  }));
+
   // דוח שבועי כקובץ CSV מאורגן בסקשנים (נפתח באקסל, כולל BOM לעברית).
   app.get('/api/report.csv', wrap(async (req, res) => {
     const week = req.query.week ?? weekStart();
@@ -211,7 +341,7 @@ export function createApp(db) {
       const items = s.expenses.filter((e) => e.user_id === u.id);
       lines.push(
         '',
-        row(`פירוט: ${u.name}`, `תקציב ${u.weekly_budget}`, `הוצא ${u.spent}`, `נותר ${u.remaining}`),
+        row(`פירוט: ${u.name}`, `תקציב ${u.budget_total}`, `הוצא ${u.spent}`, `נותר ${u.remaining}`),
         row('תאריך', 'קטגוריה', 'סכום', 'הערה'),
         ...items.map((e) => row(e.created_at, e.category_name, e.amount, e.note))
       );
@@ -272,7 +402,7 @@ function renderReportHtml(s) {
         <section class="user-block">
           <h2>${esc(u.name)}</h2>
           <div class="mini-summary">
-            <span>תקציב: <b>${nis(u.weekly_budget)}</b></span>
+            <span>תקציב: <b>${nis(u.budget_total)}</b>${u.carry ? ` (כולל העברה משבוע קודם)` : ``}</span>
             <span>הוצא: <b class="spent">${nis(u.spent)}</b></span>
             <span>נותר: <b class="rem">${nis(u.remaining)}</b></span>
           </div>

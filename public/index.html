@@ -29,6 +29,7 @@
             <span>הוצא <b id="hh-spent">—</b></span>
             <span>מתוך <b id="hh-budget">—</b></span>
           </div>
+          <div id="hh-alert" class="hero-alert" hidden></div>
         </section>
 
         <!-- כרטיסי משתמשים (בזמן אמת) -->
@@ -49,6 +50,16 @@
           <div class="chart-block">
             <span class="chart-title">פילוח לפי קטגוריה</span>
             <div id="donut-wrap" class="donut-wrap"></div>
+          </div>
+
+          <div class="chart-block">
+            <span class="chart-title">השוואה לשבוע הקודם</span>
+            <div id="comparison"></div>
+          </div>
+
+          <div class="chart-block">
+            <span class="chart-title">ארכיון שבועות</span>
+            <div id="history"></div>
           </div>
         </section>
 
@@ -96,6 +107,13 @@
           <h2>הגדרות</h2>
           <h3>משתמשים ותקציב שבועי</h3>
           <div id="users-settings"></div>
+
+          <h3>העברת יתרה בין שבועות</h3>
+          <label class="toggle-row">
+            <input type="checkbox" id="carry-toggle" />
+            <span>יתרה שנשארת בסוף שבוע מצטרפת לתקציב השבוע הבא</span>
+          </label>
+          <p class="setting-hint">גם חריגה עוברת: מי שחרג יתחיל את השבוע הבא עם פחות.</p>
 
           <h3>קטגוריות</h3>
           <form id="category-form" class="inline-form">

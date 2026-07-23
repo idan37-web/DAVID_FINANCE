@@ -36,49 +36,224 @@ async function loadState() {
 }
 
 // ----- תצוגה ראשית -----
+// ערכים מהרינדור הקודם, לצורך אנימציית ירידת הכסף וזיהוי חציית ספי התראה.
+let lastShown = null;
+
 function render() {
   const d = state.data;
   if (!d) return;
+  // אנימציה רק כשצופים באותו שבוע (לא במעבר בין שבועות בארכיון)
+  const prev = lastShown && lastShown.week === d.week.start ? lastShown : null;
 
   $('#week-pill').innerHTML = `${formatDate(d.week.start)} – ${formatDate(d.week.end)}<br>${d.week.isCurrent ? 'השבוע הנוכחי' : 'שבוע קודם'}`;
 
   // Hero
-  $('#hh-remaining').textContent = money(d.household.remaining);
+  animateMoney($('#hh-remaining'), prev?.hh, d.household.remaining, $('#sec-overview'));
   $('#hh-spent').textContent = money(d.household.spent);
   $('#hh-budget').textContent = money(d.household.budget);
   const pct = d.household.budget > 0 ? (d.household.spent / d.household.budget) * 100 : 0;
   const bar = $('#hh-bar');
   bar.style.width = Math.min(pct, 100) + '%';
   bar.className = 'bar-fill' + (pct >= 100 ? ' over' : pct >= 80 ? ' warn' : '');
+  renderHeroAlert(pct, d.household);
 
-  renderUsers(d.users);
+  renderUsers(d.users, prev);
   renderUserTabs(d.users);
   renderCategories(d.categories);
   renderTrend(d.trend);
   renderDonut(d.byCategory);
+  renderComparison(d.comparison);
+  renderHistory(d.history);
   renderExpenses(d.expenses, d.week.isCurrent);
   renderWeekSelect(d.weeks, d.week.start);
   renderSettings(d.users);
+  $('#carry-toggle').checked = d.settings.carry_over;
   $('#report-html').href = `/api/report.html?week=${d.week.start}`;
   $('#report-csv').href = `/api/report.csv?week=${d.week.start}`;
   toggleWriteControls(d.week.isCurrent);
+
+  // התראות על חציית ספים (רק בשבוע הנוכחי)
+  if (prev && d.week.isCurrent) checkThresholds(prev, d, pct);
+  lastShown = {
+    week: d.week.start,
+    hh: d.household.remaining,
+    hhPct: pct,
+    users: Object.fromEntries(d.users.map((u) => [u.id, u.remaining])),
+    userPct: Object.fromEntries(
+      d.users.map((u) => [u.id, u.budget_total > 0 ? (u.spent / u.budget_total) * 100 : 0])
+    ),
+  };
 }
 
-function renderUsers(users) {
+function renderHeroAlert(pct, household) {
+  const el = $('#hh-alert');
+  if (pct >= 100) {
+    el.hidden = false;
+    el.className = 'hero-alert over';
+    el.textContent = `🚨 חריגה מהתקציב השבועי: ${money(household.spent - household.budget)} מעבר לתקציב`;
+  } else if (pct >= 80) {
+    el.hidden = false;
+    el.className = 'hero-alert';
+    el.textContent = `⚠️ נוצלו ${Math.round(pct)}% מהתקציב — נותרו ${money(household.remaining)} לסוף השבוע`;
+  } else {
+    el.hidden = true;
+  }
+}
+
+function renderUsers(users, prev) {
   $('#users').innerHTML = users
     .map((u) => {
       const c = userColor(u.id);
+      const upct = u.budget_total > 0 ? (u.spent / u.budget_total) * 100 : 0;
+      const alert =
+        upct >= 100
+          ? `<div class="alert-chip over">🚨 חריגה של ${money(u.spent - u.budget_total)}</div>`
+          : upct >= 80
+            ? `<div class="alert-chip">⚠️ נוצלו ${Math.round(upct)}% מהתקציב</div>`
+            : '';
+      const carryLine = u.carry
+        ? `<div class="u-sub carry">${u.carry > 0 ? '+' : '−'}${money(Math.abs(u.carry))} הועברו משבוע קודם</div>`
+        : '';
       return `
-      <div class="user-card" style="--accent:${c}">
+      <div class="user-card ${upct >= 100 ? 'over' : ''}" style="--accent:${c}">
         <div class="u-head">
           <span class="avatar" style="background:${c}">${initials(u.name)}</span>
           <span class="u-name">${esc(u.name)}</span>
           <span class="live" title="בזמן אמת"></span>
         </div>
-        <div class="u-remaining ${u.remaining < 0 ? 'neg' : ''}">${money(u.remaining)}</div>
-        <div class="u-sub">הוצא ${money(u.spent)} · מתוך ${money(u.weekly_budget)}</div>
+        <div class="u-remaining ${u.remaining < 0 ? 'neg' : ''}" data-uid="${u.id}">${money(u.remaining)}</div>
+        <div class="u-sub">הוצא ${money(u.spent)} · מתוך ${money(u.budget_total)}</div>
+        ${carryLine}
+        ${alert}
       </div>`;
     })
+    .join('');
+
+  // אנימציית שינוי היתרה בכרטיס של כל משתמש
+  for (const u of users) {
+    const el = document.querySelector(`.u-remaining[data-uid="${u.id}"]`);
+    animateMoney(el, prev?.users?.[u.id], u.remaining, el?.closest('.user-card'));
+  }
+}
+
+// ----- אנימציית כסף יורד -----
+function animateMoney(el, from, to, chipHost) {
+  if (!el) return;
+  if (from == null || from === to) {
+    el.textContent = money(to);
+    return;
+  }
+  const dur = 900;
+  const t0 = performance.now();
+  const step = (t) => {
+    const p = Math.min((t - t0) / dur, 1);
+    const ease = 1 - Math.pow(1 - p, 3);
+    el.textContent = money(from + (to - from) * ease);
+    if (p < 1) requestAnimationFrame(step);
+    else el.textContent = money(to);
+  };
+  el.textContent = money(from);
+  requestAnimationFrame(step);
+  if (chipHost) spawnFloatChip(chipHost, to - from);
+}
+
+// תגית מרחפת "−₪50" שעולה ונעלמת ליד הסכום שהשתנה.
+function spawnFloatChip(host, delta) {
+  if (!delta) return;
+  const chip = document.createElement('span');
+  chip.className = 'float-chip ' + (delta < 0 ? 'down' : 'up');
+  chip.textContent = (delta < 0 ? '−' : '+') + money(Math.abs(delta));
+  host.appendChild(chip);
+  setTimeout(() => chip.remove(), 1500);
+}
+
+// התראת toast כשחוצים סף של 80% או 100% מהתקציב.
+function checkThresholds(prev, d, hhPct) {
+  if (prev.hhPct < 100 && hhPct >= 100) toast('🚨 משק הבית חרג מהתקציב השבועי!');
+  else if (prev.hhPct < 80 && hhPct >= 80) toast('⚠️ משק הבית עבר 80% מהתקציב השבועי');
+  for (const u of d.users) {
+    const p = u.budget_total > 0 ? (u.spent / u.budget_total) * 100 : 0;
+    const pp = prev.userPct?.[u.id];
+    if (pp == null) continue;
+    if (pp < 100 && p >= 100) toast(`🚨 ${u.name} בחריגה מהתקציב!`);
+    else if (pp < 80 && p >= 80) toast(`⚠️ ${u.name} מעל 80% מהתקציב`);
+  }
+}
+
+// ----- השוואה לשבוע הקודם -----
+function renderComparison(cmp) {
+  const host = $('#comparison');
+  if (!cmp || (cmp.total.previous <= 0 && cmp.total.current <= 0)) {
+    host.innerHTML = '<div class="chart-empty">אין עדיין נתונים להשוואה</div>';
+    return;
+  }
+
+  let insight = '';
+  if (cmp.total.previous > 0) {
+    const p = Math.round(((cmp.total.current - cmp.total.previous) / cmp.total.previous) * 100);
+    insight =
+      p > 0
+        ? `📈 הוצאתם <b>${p}% יותר</b> מהשבוע הקודם`
+        : p < 0
+          ? `📉 הוצאתם <b>${Math.abs(p)}% פחות</b> מהשבוע הקודם`
+          : '⚖️ בדיוק כמו השבוע הקודם';
+    const notable = cmp.categories
+      .filter((c) => c.previous > 0 && c.current > 0)
+      .map((c) => ({ ...c, p: (c.current - c.previous) / c.previous }))
+      .sort((a, b) => Math.abs(b.p) - Math.abs(a.p))[0];
+    if (notable && Math.abs(notable.p) >= 0.15) {
+      insight += `<br>בולט במיוחד: <b>${Math.round(Math.abs(notable.p) * 100)}% ${notable.p > 0 ? 'יותר' : 'פחות'}</b> על ${esc(notable.name)}`;
+    }
+  } else {
+    insight = 'אין הוצאות בשבוע הקודם להשוואה — אלה השורות של השבוע הנוכחי:';
+  }
+
+  const rows = cmp.categories
+    .filter((c) => c.current > 0 || c.previous > 0)
+    .map((c) => {
+      let delta;
+      if (c.previous > 0 && c.current > 0) {
+        const p = Math.round(((c.current - c.previous) / c.previous) * 100);
+        delta =
+          p === 0
+            ? '<span class="delta same">ללא שינוי</span>'
+            : p > 0
+              ? `<span class="delta up">▲ ${p}%</span>`
+              : `<span class="delta down">▼ ${Math.abs(p)}%</span>`;
+      } else if (c.previous === 0) {
+        delta = '<span class="delta new">חדש</span>';
+      } else {
+        delta = '<span class="delta down">▼ 100%</span>';
+      }
+      return `
+        <div class="cmp-row">
+          <span class="lg-name">${esc(c.name)}</span>
+          <span class="cmp-vals"><b>${money(c.current)}</b><span class="cmp-prev">שבוע קודם: ${money(c.previous)}</span></span>
+          ${delta}
+        </div>`;
+    })
+    .join('');
+
+  host.innerHTML = `<div class="insight">${insight}</div>${rows}`;
+}
+
+// ----- ארכיון שבועות -----
+function renderHistory(hist) {
+  const host = $('#history');
+  if (!hist?.length) {
+    host.innerHTML = '<div class="chart-empty">עוד אין שבועות קודמים בארכיון</div>';
+    return;
+  }
+  host.innerHTML = hist
+    .map(
+      (h) => `
+      <div class="hist-row" data-week="${h.week}" title="לחיצה תציג את השבוע">
+        <div class="hist-dates">${formatDate(h.week)} – ${formatDate(h.end)}</div>
+        <div class="hist-mid"><b>${money(h.spent)}</b> מתוך ${money(h.budget)}</div>
+        <span class="hist-rem ${h.remaining < 0 ? 'neg' : ''}">${h.remaining < 0 ? 'חריגה' : 'נותר'} ${money(Math.abs(h.remaining))}</span>
+        <a class="hist-report" href="/api/report.html?week=${h.week}" target="_blank" rel="noopener" title="דוח מעוצב">📄</a>
+      </div>`
+    )
     .join('');
 }
 
@@ -165,7 +340,7 @@ function renderTrend(points) {
       <path d="${areaPath}" fill="url(#area)"/>
       <path d="${linePath}" fill="none" stroke="#3d4a2c" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
       <circle cx="${x(n - 1).toFixed(1)}" cy="${y(last.total).toFixed(1)}" r="4.5" fill="#3d4a2c" stroke="#fbf9f3" stroke-width="2"/>
-      <text x="${x(n - 1).toFixed(1)}" y="${(y(last.total) - 9).toFixed(1)}" text-anchor="middle" font-size="10" font-weight="700" fill="#3d4a2c">${moneyShort(last.total)}</text>
+      <text x="${Math.min(x(n - 1), W - 34).toFixed(1)}" y="${(y(last.total) - 9).toFixed(1)}" text-anchor="middle" font-size="10" font-weight="700" fill="#3d4a2c">${moneyShort(last.total)}</text>
       ${labels}
     </svg>`;
 }
@@ -300,6 +475,30 @@ $('#users-settings').addEventListener('click', async (e) => {
 $('#week-select').addEventListener('change', (e) => {
   state.selectedWeek = e.target.selectedIndex === 0 ? '' : e.target.value;
   loadState();
+});
+
+// הפעלה/כיבוי של העברת יתרה בין שבועות
+$('#carry-toggle').addEventListener('change', async (e) => {
+  const on = e.target.checked;
+  try {
+    await api('/api/settings', { method: 'PUT', body: JSON.stringify({ carry_over: on }) });
+    toast(on ? 'העברת יתרה בין שבועות הופעלה ✓' : 'העברת יתרה כובתה');
+    loadState();
+  } catch (ex) {
+    toast(ex.message);
+    e.target.checked = !on;
+  }
+});
+
+// לחיצה על שבוע בארכיון - מציגה אותו בכל המסך
+$('#history').addEventListener('click', (e) => {
+  if (e.target.closest('.hist-report')) return; // קישור הדוח נפתח בעצמו
+  const row = e.target.closest('.hist-row');
+  if (!row) return;
+  state.selectedWeek = row.dataset.week;
+  loadState().then(() => {
+    document.getElementById('sec-list')?.scrollIntoView({ behavior: 'smooth' });
+  });
 });
 
 // ----- ניווט תחתון -----

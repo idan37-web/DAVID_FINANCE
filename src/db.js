@@ -48,6 +48,19 @@ export async function openDb(url = process.env.LIBSQL_URL || 'file:data/finance.
       )`,
       `CREATE INDEX IF NOT EXISTS idx_expenses_week ON expenses(week_start)`,
       `CREATE INDEX IF NOT EXISTS idx_expenses_user_week ON expenses(user_id, week_start)`,
+      // "צילום" של התקציב לכל שבוע: כך שבוע עבר מוצג לפי התקציב שהיה בו,
+      // גם אם התקציב שונה מאז.
+      `CREATE TABLE IF NOT EXISTS week_budgets (
+        week_start TEXT NOT NULL,
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        budget REAL NOT NULL,
+        PRIMARY KEY (week_start, user_id)
+      )`,
+      // הגדרות כלליות של משק הבית (מפתח/ערך), למשל העברת יתרה בין שבועות.
+      `CREATE TABLE IF NOT EXISTS settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      )`,
     ],
     'write'
   );

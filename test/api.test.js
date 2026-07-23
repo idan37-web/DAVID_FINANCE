@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openDb } from '../src/db.js';
 import { createApp } from '../src/app.js';
-import { weekStart } from '../src/week.js';
+import { weekStart, addDays } from '../src/week.js';
 
 // מרים את האפליקציה על פורט אקראי מול DB בזיכרון, ומחזיר עוזר fetch + כיבוי.
 async function boot() {
@@ -20,7 +20,7 @@ async function boot() {
     const body = await res.json().catch(() => ({}));
     return { status: res.status, body };
   };
-  return { call, base, close: () => new Promise((r) => server.close(() => (db.close(), r()))) };
+  return { call, base, db, close: () => new Promise((r) => server.close(() => (db.close(), r()))) };
 }
 
 test('מצב התחלתי: שני משתמשים, תקציב מלא, בלי הוצאות', async () => {
@@ -223,6 +223,104 @@ test('דוח עם תאריך שבוע לא תקין נדחה', async () => {
     assert.equal(csv.status, 400);
     const html = await fetch(`${app.base}/api/report.html?week=bad`);
     assert.equal(html.status, 400);
+  } finally {
+    await app.close();
+  }
+});
+
+test('העברת יתרה (carry-over): כבוי כברירת מחדל, ומחושב נכון כשמדליקים', async () => {
+  const app = await boot();
+  try {
+    const lastWeek = addDays(weekStart(), -7);
+    // הוצאה "היסטורית" של 400 ₪ למשתמש 1 בשבוע שעבר (ישירות ב-DB)
+    await app.db.run(
+      "INSERT INTO expenses (user_id, category_id, amount, note, week_start) VALUES (1, 1, 400, '', ?)",
+      [lastWeek]
+    );
+
+    // כבוי: התקציב השבועי נשאר הבסיס בלבד
+    let { body } = await app.call('/api/state');
+    assert.equal(body.settings.carry_over, false);
+    assert.equal(body.users.find((u) => u.id === 1).budget_total, 1000);
+    assert.equal(body.users.find((u) => u.id === 1).carry, 0);
+
+    // מדליקים: יתרת שבוע שעבר מצטרפת לתקציב השבוע
+    const upd = await app.call('/api/settings', { method: 'PUT', body: JSON.stringify({ carry_over: true }) });
+    assert.equal(upd.status, 200);
+    ({ body } = await app.call('/api/state'));
+    const u1 = body.users.find((u) => u.id === 1);
+    const u2 = body.users.find((u) => u.id === 2);
+    assert.equal(u1.carry, 600, 'משתמש 1: 1000 - 400 = 600 עוברים');
+    assert.equal(u1.budget_total, 1600);
+    assert.equal(u2.carry, 1000, 'משתמש 2 לא הוציא כלום - כל התקציב עובר');
+    assert.equal(u2.budget_total, 2000);
+    assert.equal(body.household.budget, 3600);
+
+    // ערך לא תקין נדחה
+    const bad = await app.call('/api/settings', { method: 'PUT', body: JSON.stringify({ carry_over: 'yes' }) });
+    assert.equal(bad.status, 400);
+  } finally {
+    await app.close();
+  }
+});
+
+test('השוואה לשבוע קודם והיסטוריה', async () => {
+  const app = await boot();
+  try {
+    const { body: init } = await app.call('/api/state');
+    const [cat1, cat2] = init.categories;
+    const lastWeek = addDays(weekStart(), -7);
+    await app.db.run(
+      "INSERT INTO expenses (user_id, category_id, amount, note, week_start) VALUES (1, ?, 300, '', ?)",
+      [cat1.id, lastWeek]
+    );
+    await app.db.run(
+      "INSERT INTO expenses (user_id, category_id, amount, note, week_start) VALUES (2, ?, 100, '', ?)",
+      [cat2.id, lastWeek]
+    );
+    await app.call('/api/expenses', {
+      method: 'POST',
+      body: JSON.stringify({ user_id: 1, category_id: cat1.id, amount: 150 }),
+    });
+
+    const { body } = await app.call('/api/state');
+    assert.equal(body.comparison.previousWeek, lastWeek);
+    assert.equal(body.comparison.total.previous, 400);
+    assert.equal(body.comparison.total.current, 150);
+    const row = body.comparison.categories.find((c) => c.name === cat1.name);
+    assert.equal(row.previous, 300);
+    assert.equal(row.current, 150);
+
+    assert.equal(body.history.length, 1, 'ההיסטוריה כוללת רק שבועות קודמים');
+    assert.equal(body.history[0].week, lastWeek);
+    assert.equal(body.history[0].spent, 400);
+    assert.equal(body.history[0].budget, 2000);
+    assert.equal(body.history[0].remaining, 1600);
+  } finally {
+    await app.close();
+  }
+});
+
+test('תקציב של שבוע עבר מוקפא (snapshot) גם אם התקציב שונה מאז', async () => {
+  const app = await boot();
+  try {
+    const lastWeek = addDays(weekStart(), -7);
+    // בשבוע שעבר התקציב היה 800 לכל משתמש
+    await app.db.run('INSERT INTO week_budgets (week_start, user_id, budget) VALUES (?, 1, 800)', [lastWeek]);
+    await app.db.run('INSERT INTO week_budgets (week_start, user_id, budget) VALUES (?, 2, 800)', [lastWeek]);
+    await app.db.run(
+      "INSERT INTO expenses (user_id, category_id, amount, note, week_start) VALUES (1, 1, 100, '', ?)",
+      [lastWeek]
+    );
+
+    const { body } = await app.call(`/api/state?week=${lastWeek}`);
+    assert.equal(body.users.find((u) => u.id === 1).budget_total, 800, 'שבוע עבר לפי התקציב שהיה בו');
+    assert.equal(body.users.find((u) => u.id === 1).remaining, 700);
+    assert.equal(body.household.budget, 1600);
+
+    // השבוע הנוכחי כן לפי התקציב העדכני
+    const { body: cur } = await app.call('/api/state');
+    assert.equal(cur.household.budget, 2000);
   } finally {
     await app.close();
   }
