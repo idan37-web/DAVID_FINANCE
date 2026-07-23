@@ -400,11 +400,36 @@ $('#user-tabs').addEventListener('click', (e) => {
   renderUserTabs(state.data.users);
 });
 
+// כשמוסיפים הוצאה, גוללים קודם לאזור הסכומים ורק אז מפעילים את
+// אנימציית ירידת הכסף - אחרת היא רצה מחוץ למסך ואין לה ערך.
+// בזמן הגלילה משהים את עדכוני ה-SSE כדי שהאנימציה לא תוקדם.
+let holdUpdates = false;
+
+function scrollToTotalsThen(done) {
+  const hero = document.getElementById('sec-overview');
+  const rect = hero.getBoundingClientRect();
+  const alreadyVisible = rect.top >= 0 && rect.bottom <= window.innerHeight;
+  if (alreadyVisible) return done();
+
+  let finished = false;
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    window.removeEventListener('scrollend', finish);
+    done();
+  };
+  // scrollend נתמך בדפדפנים מודרניים; ה-timeout הוא גיבוי לאחרים
+  window.addEventListener('scrollend', finish, { once: true });
+  setTimeout(finish, 1000);
+  hero.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
 $('#expense-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const err = $('#form-error');
   err.hidden = true;
   try {
+    holdUpdates = true;
     await api('/api/expenses', {
       method: 'POST',
       body: JSON.stringify({
@@ -416,9 +441,13 @@ $('#expense-form').addEventListener('submit', async (e) => {
     });
     $('#amount').value = '';
     $('#note').value = '';
-    toast('ההוצאה נוספה ✓');
-    loadState();
+    scrollToTotalsThen(() => {
+      holdUpdates = false;
+      loadState();
+      toast('ההוצאה נוספה ✓');
+    });
   } catch (ex) {
+    holdUpdates = false;
     err.textContent = ex.message;
     err.hidden = false;
   }
@@ -529,7 +558,11 @@ if ('IntersectionObserver' in window) {
 // ----- זמן אמת -----
 function connectRealtime() {
   const es = new EventSource('/api/events');
-  es.addEventListener('update', () => loadState());
+  // בזמן גלילה לאזור הסכומים (אחרי הוספת הוצאה) העדכון מושהה,
+  // כי loadState ייקרא ממילא בסוף הגלילה - ואז האנימציה תיראה.
+  es.addEventListener('update', () => {
+    if (!holdUpdates) loadState();
+  });
   es.onerror = () => {};
 }
 
