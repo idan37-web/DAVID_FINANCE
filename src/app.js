@@ -5,11 +5,14 @@ import { weekStart, weekEnd, addDays, isValidDateStr } from './week.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
-// בונה את אפליקציית ה-Express סביב חיבור DB נתון (מאפשר בדיקות עם DB בזיכרון).
+// בונה את אפליקציית ה-Express סביב חיבור DB נתון (מאפשר בדיקות עם DB זמני).
 export function createApp(db) {
   const app = express();
   app.use(express.json());
   app.use(express.static(join(__dirname, '..', 'public')));
+
+  // עוטף ראוטים אסינכרוניים כך ששגיאות יגיעו ל-error handler ולא יפילו את השרת.
+  const wrap = (fn) => (req, res, next) => fn(req, res, next).catch(next);
 
   // ----- זמן אמת: Server-Sent Events -----
   const sseClients = new Set();
@@ -34,33 +37,8 @@ export function createApp(db) {
     });
   });
 
-  // ----- שאילתות מוכנות -----
-  const q = {
-    users: db.prepare('SELECT id, name, weekly_budget FROM users ORDER BY id'),
-    user: db.prepare('SELECT id, name, weekly_budget FROM users WHERE id = ?'),
-    updateUser: db.prepare('UPDATE users SET name = ?, weekly_budget = ? WHERE id = ?'),
-    categories: db.prepare('SELECT id, name FROM categories ORDER BY name'),
-    category: db.prepare('SELECT id, name FROM categories WHERE id = ?'),
-    addCategory: db.prepare('INSERT INTO categories (name) VALUES (?)'),
-    addExpense: db.prepare(
-      'INSERT INTO expenses (user_id, category_id, amount, note, week_start) VALUES (?, ?, ?, ?, ?)'
-    ),
-    expense: db.prepare('SELECT * FROM expenses WHERE id = ?'),
-    deleteExpense: db.prepare('DELETE FROM expenses WHERE id = ?'),
-    weekExpenses: db.prepare(`
-      SELECT e.id, e.user_id, e.category_id, e.amount, e.note, e.created_at,
-             u.name AS user_name, c.name AS category_name
-      FROM expenses e
-      JOIN users u ON u.id = e.user_id
-      JOIN categories c ON c.id = e.category_id
-      WHERE e.week_start = ?
-      ORDER BY e.created_at DESC, e.id DESC
-    `),
-    weeks: db.prepare('SELECT DISTINCT week_start FROM expenses ORDER BY week_start DESC'),
-    weekTotals: db.prepare(
-      'SELECT week_start, SUM(amount) AS total FROM expenses GROUP BY week_start'
-    ),
-  };
+  // בדיקת חיים - משמש גם שירות פינג חיצוני שמונע מהשרת "להירדם".
+  app.get('/api/health', (req, res) => res.json({ ok: true }));
 
   const round2 = (n) => Math.round(n * 100) / 100;
 
@@ -77,8 +55,11 @@ export function createApp(db) {
   }
 
   // מגמת הוצאות משק הבית ב-8 השבועות האחרונים (כולל שבועות ריקים, לרצף בגרף).
-  function weeklyTrend(current) {
-    const totals = Object.fromEntries(q.weekTotals.all().map((r) => [r.week_start, r.total]));
+  async function weeklyTrend(current) {
+    const rows = await db.all(
+      'SELECT week_start, SUM(amount) AS total FROM expenses GROUP BY week_start'
+    );
+    const totals = Object.fromEntries(rows.map((r) => [r.week_start, r.total]));
     const out = [];
     for (let i = 7; i >= 0; i--) {
       const w = addDays(current, -7 * i);
@@ -87,79 +68,93 @@ export function createApp(db) {
     return out;
   }
 
-  function stateForWeek(week) {
+  async function stateForWeek(week) {
     const currentWeek = weekStart();
-    const expenses = q.weekExpenses.all(week);
-    const users = q.users.all().map((u) => {
-      const spent = round2(
-        expenses.filter((e) => e.user_id === u.id).reduce((sum, e) => sum + e.amount, 0)
-      );
-      return { ...u, spent, remaining: round2(u.weekly_budget - spent) };
-    });
+    const expenses = await db.all(
+      `SELECT e.id, e.user_id, e.category_id, e.amount, e.note, e.created_at,
+              u.name AS user_name, c.name AS category_name
+       FROM expenses e
+       JOIN users u ON u.id = e.user_id
+       JOIN categories c ON c.id = e.category_id
+       WHERE e.week_start = ?
+       ORDER BY e.created_at DESC, e.id DESC`,
+      [week]
+    );
+    const users = (await db.all('SELECT id, name, weekly_budget FROM users ORDER BY id')).map(
+      (u) => {
+        const spent = round2(
+          expenses.filter((e) => e.user_id === u.id).reduce((sum, e) => sum + e.amount, 0)
+        );
+        return { ...u, spent, remaining: round2(u.weekly_budget - spent) };
+      }
+    );
     const household = {
       budget: round2(users.reduce((s, u) => s + u.weekly_budget, 0)),
       spent: round2(users.reduce((s, u) => s + u.spent, 0)),
     };
     household.remaining = round2(household.budget - household.spent);
 
+    const weekRows = await db.all('SELECT DISTINCT week_start FROM expenses ORDER BY week_start DESC');
+
     return {
       week: { start: week, end: weekEnd(week), isCurrent: week === currentWeek },
       currentWeek,
       users,
       household,
-      categories: q.categories.all(),
+      categories: await db.all('SELECT id, name FROM categories ORDER BY name'),
       expenses,
       byCategory: categoryBreakdown(expenses),
-      trend: weeklyTrend(currentWeek),
-      weeks: [...new Set([currentWeek, ...q.weeks.all().map((w) => w.week_start)])],
+      trend: await weeklyTrend(currentWeek),
+      weeks: [...new Set([currentWeek, ...weekRows.map((w) => w.week_start)])],
     };
   }
 
   // ----- API -----
 
   // מצב מלא של שבוע (ברירת מחדל: השבוע הנוכחי).
-  app.get('/api/state', (req, res) => {
+  app.get('/api/state', wrap(async (req, res) => {
     const week = req.query.week ?? weekStart();
     if (!isValidDateStr(week)) return res.status(400).json({ error: 'תאריך שבוע לא תקין' });
-    res.json(stateForWeek(week));
-  });
+    res.json(await stateForWeek(week));
+  }));
 
   // הוספת הוצאה - תמיד נרשמת לשבוע הנוכחי.
-  app.post('/api/expenses', (req, res) => {
+  app.post('/api/expenses', wrap(async (req, res) => {
     const { user_id, category_id, amount, note } = req.body ?? {};
     const numAmount = Number(amount);
-    if (!q.user.get(user_id)) return res.status(400).json({ error: 'משתמש לא קיים' });
-    if (!q.category.get(category_id)) return res.status(400).json({ error: 'קטגוריה לא קיימת' });
+    if (!(await db.get('SELECT id FROM users WHERE id = ?', [user_id ?? null]))) {
+      return res.status(400).json({ error: 'משתמש לא קיים' });
+    }
+    if (!(await db.get('SELECT id FROM categories WHERE id = ?', [category_id ?? null]))) {
+      return res.status(400).json({ error: 'קטגוריה לא קיימת' });
+    }
     if (!Number.isFinite(numAmount) || numAmount <= 0) {
       return res.status(400).json({ error: 'סכום ההוצאה חייב להיות מספר חיובי' });
     }
-    const info = q.addExpense.run(
-      user_id,
-      category_id,
-      round2(numAmount),
-      String(note ?? '').trim().slice(0, 200),
-      weekStart()
+    const info = await db.run(
+      'INSERT INTO expenses (user_id, category_id, amount, note, week_start) VALUES (?, ?, ?, ?, ?)',
+      [user_id, category_id, round2(numAmount), String(note ?? '').trim().slice(0, 200), weekStart()]
     );
     broadcast();
     res.status(201).json({ id: info.lastInsertRowid });
-  });
+  }));
 
   // מחיקת הוצאה (תיקון טעות הקלדה).
-  app.delete('/api/expenses/:id', (req, res) => {
-    const expense = q.expense.get(req.params.id);
+  app.delete('/api/expenses/:id', wrap(async (req, res) => {
+    const expense = await db.get('SELECT id FROM expenses WHERE id = ?', [req.params.id]);
     if (!expense) return res.status(404).json({ error: 'הוצאה לא נמצאה' });
-    q.deleteExpense.run(req.params.id);
+    await db.run('DELETE FROM expenses WHERE id = ?', [req.params.id]);
     broadcast();
     res.json({ ok: true });
-  });
+  }));
 
   // הוספת קטגוריה חדשה.
-  app.post('/api/categories', (req, res) => {
+  app.post('/api/categories', wrap(async (req, res) => {
     const name = String(req.body?.name ?? '').trim();
     if (!name) return res.status(400).json({ error: 'יש להזין שם קטגוריה' });
     if (name.length > 40) return res.status(400).json({ error: 'שם קטגוריה ארוך מדי' });
     try {
-      const info = q.addCategory.run(name);
+      const info = await db.run('INSERT INTO categories (name) VALUES (?)', [name]);
       broadcast();
       res.status(201).json({ id: info.lastInsertRowid, name });
     } catch (e) {
@@ -168,11 +163,11 @@ export function createApp(db) {
       }
       throw e;
     }
-  });
+  }));
 
   // עדכון שם / תקציב שבועי של משתמש.
-  app.put('/api/users/:id', (req, res) => {
-    const user = q.user.get(req.params.id);
+  app.put('/api/users/:id', wrap(async (req, res) => {
+    const user = await db.get('SELECT id, name, weekly_budget FROM users WHERE id = ?', [req.params.id]);
     if (!user) return res.status(404).json({ error: 'משתמש לא נמצא' });
     const name = req.body?.name !== undefined ? String(req.body.name).trim() : user.name;
     const budget =
@@ -181,16 +176,20 @@ export function createApp(db) {
     if (!Number.isFinite(budget) || budget < 0) {
       return res.status(400).json({ error: 'תקציב שבועי חייב להיות מספר אי-שלילי' });
     }
-    q.updateUser.run(name, round2(budget), user.id);
+    await db.run('UPDATE users SET name = ?, weekly_budget = ? WHERE id = ?', [
+      name,
+      round2(budget),
+      user.id,
+    ]);
     broadcast();
     res.json({ ok: true });
-  });
+  }));
 
   // דוח שבועי כקובץ CSV מאורגן בסקשנים (נפתח באקסל, כולל BOM לעברית).
-  app.get('/api/report.csv', (req, res) => {
+  app.get('/api/report.csv', wrap(async (req, res) => {
     const week = req.query.week ?? weekStart();
     if (!isValidDateStr(week)) return res.status(400).json({ error: 'תאריך שבוע לא תקין' });
-    const s = stateForWeek(week);
+    const s = await stateForWeek(week);
     const esc = (v) => `"${String(v).replaceAll('"', '""')}"`;
     const row = (...cells) => cells.map(esc).join(',');
     const pct = (v) => (s.household.spent > 0 ? Math.round((v / s.household.spent) * 100) + '%' : '0%');
@@ -224,14 +223,20 @@ export function createApp(db) {
       'Content-Disposition': `attachment; filename="report-${week}.csv"`,
     });
     res.send('﻿' + lines.join('\r\n'));
-  });
+  }));
 
   // דוח שבועי כעמוד HTML מעוצב וניתן להדפסה / שמירה כ-PDF.
-  app.get('/api/report.html', (req, res) => {
+  app.get('/api/report.html', wrap(async (req, res) => {
     const week = req.query.week ?? weekStart();
     if (!isValidDateStr(week)) return res.status(400).json({ error: 'תאריך שבוע לא תקין' });
     res.set('Content-Type', 'text/html; charset=utf-8');
-    res.send(renderReportHtml(stateForWeek(week)));
+    res.send(renderReportHtml(await stateForWeek(week)));
+  }));
+
+  // טיפול מרוכז בשגיאות לא צפויות.
+  app.use((err, req, res, next) => {
+    console.error(err);
+    res.status(500).json({ error: 'שגיאת שרת פנימית' });
   });
 
   return app;

@@ -6,7 +6,7 @@ import { weekStart } from '../src/week.js';
 
 // מרים את האפליקציה על פורט אקראי מול DB בזיכרון, ומחזיר עוזר fetch + כיבוי.
 async function boot() {
-  const db = openDb(':memory:');
+  const db = await openDb(':memory:');
   const app = createApp(db);
   const server = await new Promise((resolve) => {
     const s = app.listen(0, () => resolve(s));

@@ -1,4 +1,4 @@
-import Database from 'better-sqlite3';
+import { createClient } from '@libsql/client';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
@@ -11,44 +11,77 @@ const SEED_USERS = [
 
 const SEED_CATEGORIES = ['מזון וסופר', 'תחבורה ודלק', 'בילויים', 'קניות', 'בריאות', 'אחר'];
 
-export function openDb(path = process.env.DB_PATH || 'data/finance.db') {
-  if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
-  const db = new Database(path);
-  db.pragma('journal_mode = WAL');
-  db.pragma('foreign_keys = ON');
+// פותח חיבור לבסיס הנתונים בשני מצבים:
+// 1. ענן (Turso): כאשר LIBSQL_URL מוגדר (libsql://...) - הנתונים שורדים
+//    גם כשהשרת עצמו נמחק ומוקם מחדש (למשל בתוכנית החינמית של Render).
+// 2. קובץ מקומי: ברירת מחדל לפיתוח ולבדיקות.
+export async function openDb(url = process.env.LIBSQL_URL || 'file:data/finance.db') {
+  if (url.startsWith('file:') && !url.includes(':memory:')) {
+    mkdirSync(dirname(url.slice('file:'.length)), { recursive: true });
+  }
 
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS users (
-      id INTEGER PRIMARY KEY,
-      name TEXT NOT NULL,
-      weekly_budget REAL NOT NULL DEFAULT ${DEFAULT_WEEKLY_BUDGET}
-        CHECK (weekly_budget >= 0)
-    );
+  const client = createClient({
+    url,
+    authToken: process.env.LIBSQL_AUTH_TOKEN,
+  });
 
-    CREATE TABLE IF NOT EXISTS categories (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      name TEXT NOT NULL UNIQUE
-    );
+  await client.batch(
+    [
+      `CREATE TABLE IF NOT EXISTS users (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        weekly_budget REAL NOT NULL DEFAULT ${DEFAULT_WEEKLY_BUDGET}
+          CHECK (weekly_budget >= 0)
+      )`,
+      `CREATE TABLE IF NOT EXISTS categories (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL UNIQUE
+      )`,
+      `CREATE TABLE IF NOT EXISTS expenses (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        category_id INTEGER NOT NULL REFERENCES categories(id),
+        amount REAL NOT NULL CHECK (amount > 0),
+        note TEXT NOT NULL DEFAULT '',
+        week_start TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_expenses_week ON expenses(week_start)`,
+      `CREATE INDEX IF NOT EXISTS idx_expenses_user_week ON expenses(user_id, week_start)`,
+    ],
+    'write'
+  );
 
-    CREATE TABLE IF NOT EXISTS expenses (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      user_id INTEGER NOT NULL REFERENCES users(id),
-      category_id INTEGER NOT NULL REFERENCES categories(id),
-      amount REAL NOT NULL CHECK (amount > 0),
-      note TEXT NOT NULL DEFAULT '',
-      week_start TEXT NOT NULL,
-      created_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
+  await client.batch(
+    [
+      ...SEED_USERS.map((u) => ({
+        sql: 'INSERT OR IGNORE INTO users (id, name) VALUES (?, ?)',
+        args: [u.id, u.name],
+      })),
+      ...SEED_CATEGORIES.map((c) => ({
+        sql: 'INSERT OR IGNORE INTO categories (name) VALUES (?)',
+        args: [c],
+      })),
+    ],
+    'write'
+  );
 
-    CREATE INDEX IF NOT EXISTS idx_expenses_week ON expenses(week_start);
-    CREATE INDEX IF NOT EXISTS idx_expenses_user_week ON expenses(user_id, week_start);
-  `);
-
-  const insertUser = db.prepare('INSERT OR IGNORE INTO users (id, name) VALUES (?, ?)');
-  for (const u of SEED_USERS) insertUser.run(u.id, u.name);
-
-  const insertCategory = db.prepare('INSERT OR IGNORE INTO categories (name) VALUES (?)');
-  for (const c of SEED_CATEGORIES) insertCategory.run(c);
-
-  return db;
+  // עוטף את הלקוח בממשק קטן ונוח: all / get / run.
+  return {
+    async all(sql, args = []) {
+      const rs = await client.execute({ sql, args });
+      return rs.rows;
+    },
+    async get(sql, args = []) {
+      const rs = await client.execute({ sql, args });
+      return rs.rows[0];
+    },
+    async run(sql, args = []) {
+      const rs = await client.execute({ sql, args });
+      return { lastInsertRowid: rs.lastInsertRowid ? Number(rs.lastInsertRowid) : undefined };
+    },
+    close() {
+      client.close();
+    },
+  };
 }
