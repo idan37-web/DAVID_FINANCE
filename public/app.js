@@ -287,7 +287,7 @@ function renderExpenses(expenses, canDelete) {
       const col = state.catColors[e.category_name] || '#9b9684';
       return `
       <div class="exp-row">
-        <span class="cat-icon" style="background:${col}">${iconFor(e.category_name)}</span>
+        <span class="cat-icon" style="background:${col}22; border-color:${col}55">${iconFor(e.category_name)}</span>
         <div class="exp-mid">
           <div class="exp-cat">${esc(e.category_name)}</div>
           <div class="exp-meta">${esc(e.user_name)} · ${formatDateTime(e.created_at)}${e.note ? ' · ' + esc(e.note) : ''}</div>
