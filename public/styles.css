@@ -239,7 +239,8 @@ main { padding: 8px 16px; display: grid; gap: 16px; }
 .legend-item .dot { width: 11px; height: 11px; border-radius: 50%; flex: 0 0 auto; }
 .legend-item .lg-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .legend-item .lg-val { font-variant-numeric: tabular-nums; color: var(--muted); font-weight: 600; }
-.chart-empty { color: var(--muted); text-align: center; padding: 24px 0; font-size: 0.9rem; }
+.chart-empty { color: var(--muted); text-align: center; padding: 24px 0; font-size: 0.9rem; line-height: 1.7; }
+.chart-hint { text-align: center; font-size: 0.72rem; color: var(--muted); margin-top: 2px; }
 
 /* ----- טפסים ----- */
 .expense-form { display: flex; flex-wrap: wrap; gap: 12px; }
@@ -285,7 +286,7 @@ button { font: inherit; cursor: pointer; border: none; }
 }
 .exp-row .cat-icon {
   width: 38px; height: 38px; border-radius: 11px; flex: 0 0 auto;
-  display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 0.9rem;
+  display: grid; place-items: center; font-size: 1.15rem; line-height: 1;
 }
 .exp-row .exp-mid { flex: 1; min-width: 0; }
 .exp-row .exp-cat { font-weight: 600; font-size: 0.92rem; }
@@ -323,18 +324,123 @@ button { font: inherit; cursor: pointer; border: none; }
   box-shadow: 0 -4px 20px rgba(60, 60, 40, 0.15);
 }
 .bottom-nav button {
-  background: transparent; color: rgba(244, 242, 233, 0.6);
-  display: flex; flex-direction: column; align-items: center; gap: 2px;
-  font-size: 0.66rem; padding: 8px; flex: 1; transition: color 0.15s;
+  background: transparent; color: rgba(244, 242, 233, 0.62);
+  display: flex; flex-direction: column; align-items: center; gap: 3px;
+  font-size: 0.66rem; padding: 7px 4px; flex: 1;
+  border-radius: 14px; position: relative;
+  transition: color 0.18s, background 0.18s, transform 0.18s;
 }
-.bottom-nav button .ico { font-size: 1.25rem; line-height: 1; }
-.bottom-nav button.active { color: #f4f2e9; }
+.bottom-nav button .ico { font-size: 1.2rem; line-height: 1; transition: transform 0.18s; }
+
+/* הדגשת הטאב הפעיל: רקע-גלולה, טקסט בהיר, אייקון מעט מוגדל ונקודה מתחת */
+.bottom-nav button.active {
+  color: #fdfdf8;
+  background: rgba(255, 255, 255, 0.16);
+  font-weight: 700;
+}
+.bottom-nav button.active .ico { transform: scale(1.15); }
+.bottom-nav button.active::after {
+  content: "";
+  position: absolute;
+  bottom: 2px;
+  width: 16px; height: 3px;
+  border-radius: 999px;
+  background: var(--brand-2);
+}
+
+/* כפתור ההוספה: נשאר בתוך גובה השורה ולא חורג ממנה */
 .bottom-nav button.fab {
   background: var(--brand-2); color: #fff; flex: 0 0 auto;
-  width: 54px; height: 54px; border-radius: 50%; margin-top: -22px;
-  box-shadow: 0 6px 16px rgba(61, 74, 44, 0.4); justify-content: center;
+  width: 50px; height: 50px; border-radius: 50%; margin: 0 4px;
+  box-shadow: 0 4px 12px rgba(20, 28, 12, 0.35);
+  justify-content: center; align-self: center; padding: 0;
 }
-.bottom-nav button.fab .ico { font-size: 1.7rem; font-weight: 300; }
+.bottom-nav button.fab .ico { font-size: 1.55rem; font-weight: 300; }
+.bottom-nav button.fab.active { background: #9caf68; }
+.bottom-nav button.fab.active::after { display: none; }
+.bottom-nav button.fab.active .ico { transform: scale(1.05); }
+
+/* ----- סריקת צילום מסך ----- */
+.scan-divider {
+  display: flex; align-items: center; gap: 12px;
+  margin: 16px 0 12px; color: var(--muted); font-size: 0.8rem;
+}
+.scan-divider::before, .scan-divider::after {
+  content: ""; flex: 1; height: 1px; background: var(--line);
+}
+.btn-scan {
+  width: 100%; padding: 13px 16px; border-radius: 12px;
+  background: var(--tint); color: var(--brand);
+  font-weight: 700; font-size: 0.95rem;
+  border: 1px dashed var(--brand-2);
+  transition: background 0.15s, transform 0.1s;
+}
+.btn-scan:hover { background: #dde3c8; }
+.btn-scan:active { transform: scale(0.99); }
+
+/* ----- חלון מודאלי ----- */
+.modal {
+  position: fixed; inset: 0; z-index: 40;
+  background: rgba(30, 32, 22, 0.55);
+  display: flex; align-items: flex-end; justify-content: center;
+  padding: 0;
+}
+/* חובה: display:flex גובר על התכונה hidden, ולכן צריך לבטלו במפורש */
+.modal[hidden] { display: none; }
+.modal-card {
+  background: var(--card);
+  width: 100%; max-width: 460px;
+  max-height: 92vh;
+  border-radius: 22px 22px 0 0;
+  display: flex; flex-direction: column;
+  animation: slideUp 0.25s ease-out;
+}
+@keyframes slideUp { from { transform: translateY(40px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+.modal-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 18px 20px 12px; border-bottom: 1px solid var(--line);
+}
+.modal-head h2 { margin: 0; font-size: 1.1rem; }
+.modal-x { background: transparent; color: var(--muted); font-size: 1.1rem; padding: 6px 10px; border-radius: 8px; }
+.modal-x:hover { background: var(--card-soft); }
+.modal-foot {
+  display: flex; gap: 10px; padding: 14px 20px;
+  border-top: 1px solid var(--line);
+  padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+}
+.modal-foot > * { flex: 1; }
+
+.scan-progress { padding: 40px 24px; text-align: center; }
+.scan-progress p { color: var(--muted); font-size: 0.9rem; margin: 14px 0; }
+.spinner {
+  width: 38px; height: 38px; margin: 0 auto;
+  border: 3px solid var(--line); border-top-color: var(--brand);
+  border-radius: 50%; animation: spin 0.9s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+
+#scan-results { overflow-y: auto; padding: 14px 20px; }
+.scan-lead { font-size: 0.85rem; color: var(--muted); margin: 0 0 12px; }
+.scan-user-picker { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; flex-wrap: wrap; }
+.scan-rows { display: grid; gap: 10px; }
+.scan-row {
+  display: flex; gap: 10px; align-items: flex-start;
+  background: var(--card-soft); border-radius: 14px; padding: 12px;
+  border: 1px solid transparent;
+}
+.scan-row.needs-attention { border-color: #e0cf9a; background: #faf4e4; }
+.scan-check input { width: auto; transform: scale(1.25); accent-color: var(--brand); cursor: pointer; margin-top: 3px; }
+.scan-main { flex: 1; min-width: 0; }
+.scan-line1 { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; }
+.scan-merchant { font-size: 0.95rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scan-amount { font-weight: 800; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.scan-line2 { display: flex; gap: 8px; flex-wrap: wrap; margin: 5px 0 8px; }
+.scan-tag { font-size: 0.68rem; font-weight: 700; padding: 3px 9px; border-radius: 999px; }
+.scan-tag.ok { background: #e2ead2; color: #4e6b33; }
+.scan-tag.manual { background: #f4e8cf; color: #8a6d1f; }
+.scan-date, .scan-warn { font-size: 0.7rem; color: var(--muted); align-self: center; }
+.scan-warn { color: #a3762a; }
+.scan-cat { font-size: 0.85rem; padding: 8px 10px; }
 
 /* ----- Toast ----- */
 .toast {

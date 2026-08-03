@@ -86,6 +86,15 @@
             <button type="submit" class="btn-primary full">הוספת הוצאה</button>
           </form>
           <p id="form-error" class="error" hidden></p>
+
+          <div class="scan-divider"><span>או</span></div>
+          <button type="button" id="scan-btn" class="btn-scan">
+            📷 סריקת צילום מסך של עסקאות
+          </button>
+          <p class="setting-hint">
+            צלמו/צרפו צילום מסך מהארנק (Apple Pay) או מאפליקציית האשראי — הסכומים והקטגוריות יזוהו אוטומטית.
+          </p>
+          <input type="file" id="scan-input" accept="image/*" hidden />
         </section>
 
         <!-- פירוט הוצאות -->
@@ -142,6 +151,39 @@
           <span class="ico">⚙️</span><span>הגדרות</span>
         </button>
       </nav>
+    </div>
+
+    <!-- חלון סריקה: התקדמות + אישור העסקאות שזוהו -->
+    <div id="scan-modal" class="modal" hidden>
+      <div class="modal-card">
+        <div class="modal-head">
+          <h2 id="scan-title">סריקת עסקאות</h2>
+          <button type="button" id="scan-close" class="modal-x" aria-label="סגירה">✕</button>
+        </div>
+
+        <div id="scan-progress" class="scan-progress">
+          <div class="spinner"></div>
+          <p id="scan-status">מכינים את הסורק…</p>
+          <div class="bar"><div id="scan-bar" class="bar-fill"></div></div>
+        </div>
+
+        <div id="scan-results" hidden>
+          <p class="scan-lead">
+            בחרו אילו עסקאות להוסיף. הקטגוריה זוהתה אוטומטית — אפשר לשנות.
+          </p>
+          <div class="scan-user-picker">
+            <span class="label">על שם:</span>
+            <div id="scan-user-tabs" class="tabs"></div>
+          </div>
+          <div id="scan-rows" class="scan-rows"></div>
+          <p id="scan-error" class="error" hidden></p>
+        </div>
+
+        <div class="modal-foot">
+          <button type="button" id="scan-cancel" class="btn-secondary">ביטול</button>
+          <button type="button" id="scan-confirm" class="btn-primary" hidden>הוספת הנבחרות</button>
+        </div>
+      </div>
     </div>
 
     <div id="toast" class="toast" hidden></div>

@@ -326,6 +326,108 @@ test('תקציב של שבוע עבר מוקפא (snapshot) גם אם התקצי
   }
 });
 
+test('סריקת עסקאות: ניתוח טקסט והצעת קטגוריות', async () => {
+  const app = await boot();
+  try {
+    const text = 'Apple Pay\nשופרסל דיל\n₪238.00\n1 באוגוסט\nגלעד ובניו\n₪50.00';
+    const { status, body } = await app.call('/api/receipt/parse', {
+      method: 'POST',
+      body: JSON.stringify({ text }),
+    });
+    assert.equal(status, 200);
+    assert.equal(body.items.length, 2);
+
+    const sup = body.items[0];
+    assert.equal(sup.merchant, 'שופרסל דיל');
+    assert.equal(sup.amount, 238);
+    assert.equal(sup.matched, true);
+    assert.equal(sup.category_name, 'מזון וסופר');
+
+    const unknown = body.items[1];
+    assert.equal(unknown.matched, false);
+    assert.equal(unknown.category_name, 'אחר', 'בית עסק לא מזוהה נופל ל"אחר"');
+
+    // הקטגוריות מוחזרות עם אייקון לבחירה ידנית
+    assert.ok(body.categories.every((c) => typeof c.icon === 'string' && c.icon.length > 0));
+  } finally {
+    await app.close();
+  }
+});
+
+test('סריקה: טקסט ריק נדחה', async () => {
+  const app = await boot();
+  try {
+    const r = await app.call('/api/receipt/parse', { method: 'POST', body: JSON.stringify({ text: '  ' }) });
+    assert.equal(r.status, 400);
+  } finally {
+    await app.close();
+  }
+});
+
+test('הוספה מרוכזת של הוצאות מהסריקה', async () => {
+  const app = await boot();
+  try {
+    const { body: init } = await app.call('/api/state');
+    const cat = init.categories[0].id;
+    const r = await app.call('/api/expenses/bulk', {
+      method: 'POST',
+      body: JSON.stringify({
+        user_id: 1,
+        items: [
+          { amount: 100, category_id: cat, note: 'שופרסל' },
+          { amount: 50.5, category_id: cat, note: 'פז' },
+          { amount: -5, category_id: cat, note: 'לא תקין' }, // מדולג
+        ],
+      }),
+    });
+    assert.equal(r.status, 201);
+    assert.equal(r.body.added, 2, 'רק ההוצאות התקינות נוספו');
+
+    const { body } = await app.call('/api/state');
+    assert.equal(body.users.find((u) => u.id === 1).spent, 150.5);
+    assert.equal(body.expenses.length, 2);
+    assert.ok(body.expenses.some((e) => e.note === 'שופרסל'));
+  } finally {
+    await app.close();
+  }
+});
+
+test('הוספה מרוכזת: קלט לא תקין נדחה', async () => {
+  const app = await boot();
+  try {
+    const empty = await app.call('/api/expenses/bulk', {
+      method: 'POST',
+      body: JSON.stringify({ user_id: 1, items: [] }),
+    });
+    assert.equal(empty.status, 400);
+
+    const badUser = await app.call('/api/expenses/bulk', {
+      method: 'POST',
+      body: JSON.stringify({ user_id: 999, items: [{ amount: 10, category_id: 1 }] }),
+    });
+    assert.equal(badUser.status, 400);
+
+    const allInvalid = await app.call('/api/expenses/bulk', {
+      method: 'POST',
+      body: JSON.stringify({ user_id: 1, items: [{ amount: 0, category_id: 1 }] }),
+    });
+    assert.equal(allInvalid.status, 400);
+  } finally {
+    await app.close();
+  }
+});
+
+test('קטגוריות מוחזרות עם אייקון', async () => {
+  const app = await boot();
+  try {
+    const { body } = await app.call('/api/state');
+    const food = body.categories.find((c) => c.name === 'מזון וסופר');
+    assert.equal(food.icon, '🛒');
+  } finally {
+    await app.close();
+  }
+});
+
 test('עדכון שם משתמש נשמר', async () => {
   const app = await boot();
   try {

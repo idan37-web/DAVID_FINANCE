@@ -187,6 +187,15 @@ function renderComparison(cmp) {
     host.innerHTML = '<div class="chart-empty">אין עדיין נתונים להשוואה</div>';
     return;
   }
+  // בתחילת שבוע חדש עוד אין הוצאות - "100% פחות" בכל קטגוריה הוא רעש חסר ערך.
+  if (cmp.total.current <= 0) {
+    host.innerHTML = `
+      <div class="insight">
+        עוד לא נרשמו הוצאות השבוע 🌱<br>
+        בשבוע הקודם הוצאתם <b>${money(cmp.total.previous)}</b> — ההשוואה תופיע כאן אחרי ההוצאה הראשונה.
+      </div>`;
+    return;
+  }
 
   let insight = '';
   if (cmp.total.previous > 0) {
@@ -278,7 +287,7 @@ function renderExpenses(expenses, canDelete) {
       const col = state.catColors[e.category_name] || '#9b9684';
       return `
       <div class="exp-row">
-        <span class="cat-icon" style="background:${col}">${initials(e.category_name)}</span>
+        <span class="cat-icon" style="background:${col}">${iconFor(e.category_name)}</span>
         <div class="exp-mid">
           <div class="exp-cat">${esc(e.category_name)}</div>
           <div class="exp-meta">${esc(e.user_name)} · ${formatDateTime(e.created_at)}${e.note ? ' · ' + esc(e.note) : ''}</div>
@@ -307,7 +316,7 @@ function renderSettings(users) {
     .join('');
 }
 
-// ----- גרף מגמה (SVG) -----
+// ----- גרף מגמה (SVG) עם ציר Y ונגיעה להצגת סכום -----
 function renderTrend(points) {
   const host = $('#trend-chart');
   const hasData = points.some((p) => p.total > 0);
@@ -315,20 +324,49 @@ function renderTrend(points) {
     host.innerHTML = '<div class="chart-empty">אין עדיין נתונים להצגת מגמה</div>';
     return;
   }
-  const W = 320, H = 120, pad = 14, top = 26, bottom = 26;
-  const max = Math.max(...points.map((p) => p.total), 1);
+  // בעברית הציר מימין לשמאל: הזמן מתקדם שמאלה, ולכן שטח לתוויות הסכום מימין.
+  const W = 320, H = 140, axisW = 44, padR = 10, top = 22, bottom = 26;
+  const rawMax = Math.max(...points.map((p) => p.total), 1);
+  const max = niceCeil(rawMax);
   const n = points.length;
-  const x = (i) => pad + (i * (W - 2 * pad)) / (n - 1);
+  const x = (i) => W - axisW - (i * (W - axisW - padR)) / (n - 1);
   const y = (v) => H - bottom - (v / max) * (H - bottom - top);
 
   const linePath = points.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(p.total).toFixed(1)}`).join(' ');
-  const areaPath = `M${x(0).toFixed(1)},${(H - bottom).toFixed(1)} ` +
+  const areaPath =
+    `M${x(0).toFixed(1)},${(H - bottom).toFixed(1)} ` +
     points.map((p, i) => `L${x(i).toFixed(1)},${y(p.total).toFixed(1)}`).join(' ') +
     ` L${x(n - 1).toFixed(1)},${(H - bottom).toFixed(1)} Z`;
-  const last = points[n - 1];
+
+  // ציר Y: 3 קווי עזר עם תוויות סכום
+  const ticks = [0, max / 2, max];
+  const gridLines = ticks
+    .map(
+      (v) => `
+      <line x1="${padR}" y1="${y(v).toFixed(1)}" x2="${W - axisW}" y2="${y(v).toFixed(1)}"
+            stroke="#e7e3d6" stroke-width="1" ${v > 0 ? 'stroke-dasharray="3 3"' : ''}/>
+      <text x="${W - axisW + 6}" y="${(y(v) + 3.5).toFixed(1)}" font-size="9" fill="#9b9684">${moneyShort(v)}</text>`
+    )
+    .join('');
+
+  // נקודות אינטראקטיביות: אזור נגיעה נדיב לכל נקודה
+  const dots = points
+    .map(
+      (p, i) => `
+      <circle class="tp-hit" cx="${x(i).toFixed(1)}" cy="${y(p.total).toFixed(1)}" r="14"
+              fill="transparent" data-i="${i}" data-x="${x(i).toFixed(1)}" data-y="${y(p.total).toFixed(1)}"
+              data-week="${p.week}" data-total="${p.total}" style="cursor:pointer"/>
+      <circle class="tp-dot" cx="${x(i).toFixed(1)}" cy="${y(p.total).toFixed(1)}" r="${i === n - 1 ? 4.5 : 3}"
+              fill="${i === n - 1 ? '#3d4a2c' : '#8b9a5b'}" stroke="#fbf9f3" stroke-width="1.5" pointer-events="none"/>`
+    )
+    .join('');
 
   const labels = points
-    .map((p, i) => (i % 2 === 0 || i === n - 1 ? `<text x="${x(i).toFixed(1)}" y="${H - 8}" text-anchor="middle" font-size="9" fill="#9b9684">${formatDate(p.week)}</text>` : ''))
+    .map((p, i) =>
+      i % 2 === 0 || i === n - 1
+        ? `<text x="${x(i).toFixed(1)}" y="${H - 8}" text-anchor="middle" font-size="9" fill="#9b9684">${formatDate(p.week)}</text>`
+        : ''
+    )
     .join('');
 
   host.innerHTML = `
@@ -337,12 +375,60 @@ function renderTrend(points) {
         <stop offset="0%" stop-color="#8b9a5b" stop-opacity="0.35"/>
         <stop offset="100%" stop-color="#8b9a5b" stop-opacity="0"/>
       </linearGradient></defs>
+      ${gridLines}
       <path d="${areaPath}" fill="url(#area)"/>
       <path d="${linePath}" fill="none" stroke="#3d4a2c" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
-      <circle cx="${x(n - 1).toFixed(1)}" cy="${y(last.total).toFixed(1)}" r="4.5" fill="#3d4a2c" stroke="#fbf9f3" stroke-width="2"/>
-      <text x="${Math.min(x(n - 1), W - 34).toFixed(1)}" y="${(y(last.total) - 9).toFixed(1)}" text-anchor="middle" font-size="10" font-weight="700" fill="#3d4a2c">${moneyShort(last.total)}</text>
+      ${dots}
+      <g id="tp-tip" style="display:none" pointer-events="none">
+        <rect id="tp-tip-bg" rx="6" fill="#2c3220" opacity="0.95"/>
+        <text id="tp-tip-text" fill="#fbf9f3" font-size="10" font-weight="700" text-anchor="middle"></text>
+      </g>
       ${labels}
-    </svg>`;
+    </svg>
+    <div class="chart-hint">👆 געו בנקודה כדי לראות את הסכום</div>`;
+
+  wireTrendTooltip(host, W);
+}
+
+// מעגל למספר "עגול" יפה כלפי מעלה, לציר Y קריא.
+function niceCeil(v) {
+  if (v <= 0) return 1;
+  const mag = Math.pow(10, Math.floor(Math.log10(v)));
+  return Math.ceil(v / (mag / 2)) * (mag / 2);
+}
+
+// הצגת סכום בנגיעה/מעבר עכבר על נקודה בגרף.
+function wireTrendTooltip(host, W) {
+  const svg = host.querySelector('svg');
+  const tip = svg.querySelector('#tp-tip');
+  const bg = svg.querySelector('#tp-tip-bg');
+  const label = svg.querySelector('#tp-tip-text');
+
+  const show = (hit) => {
+    const cx = Number(hit.dataset.x);
+    const cy = Number(hit.dataset.y);
+    const text = `${money(Number(hit.dataset.total))} · ${formatDate(hit.dataset.week)}`;
+    label.textContent = text;
+    const w = Math.max(58, text.length * 5.6);
+    const h = 17;
+    // מונע חריגה מקצוות הגרף
+    const bx = Math.min(Math.max(cx - w / 2, 2), W - w - 2);
+    const by = cy - h - 8 < 2 ? cy + 10 : cy - h - 8;
+    bg.setAttribute('x', bx);
+    bg.setAttribute('y', by);
+    bg.setAttribute('width', w);
+    bg.setAttribute('height', h);
+    label.setAttribute('x', bx + w / 2);
+    label.setAttribute('y', by + 12);
+    tip.style.display = '';
+  };
+
+  svg.querySelectorAll('.tp-hit').forEach((hit) => {
+    hit.addEventListener('pointerenter', () => show(hit));
+    hit.addEventListener('pointerdown', () => show(hit));
+  });
+  // נגיעה מחוץ לנקודה מסתירה את התווית
+  svg.addEventListener('pointerleave', () => (tip.style.display = 'none'));
 }
 
 // ----- גרף דונאט (SVG) -----
@@ -555,6 +641,191 @@ if ('IntersectionObserver' in window) {
   });
 }
 
+// ----- סריקת צילום מסך של עסקאות -----
+// ה-OCR רץ בדפדפן (tesseract.js נטען רק בלחיצה הראשונה), והטקסט נשלח
+// לשרת לניתוח והצעת קטגוריות. שום תמונה לא עוזבת את המכשיר.
+const TESSERACT_CDN = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
+let tesseractLoading = null;
+let scanItems = [];
+let scanCategories = [];
+
+function loadTesseract() {
+  if (window.Tesseract) return Promise.resolve(window.Tesseract);
+  if (tesseractLoading) return tesseractLoading;
+  tesseractLoading = new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = TESSERACT_CDN;
+    s.onload = () => (window.Tesseract ? resolve(window.Tesseract) : reject(new Error('טעינת הסורק נכשלה')));
+    s.onerror = () => reject(new Error('לא הצלחנו לטעון את הסורק — בדקו חיבור לאינטרנט'));
+    document.head.appendChild(s);
+  });
+  return tesseractLoading;
+}
+
+function openScanModal() {
+  $('#scan-modal').hidden = false;
+  $('#scan-progress').hidden = false;
+  $('#scan-results').hidden = true;
+  $('#scan-confirm').hidden = true;
+  $('#scan-error').hidden = true;
+  $('#scan-bar').style.width = '0%';
+  $('#scan-title').textContent = 'סריקת עסקאות';
+}
+
+function closeScanModal() {
+  $('#scan-modal').hidden = true;
+}
+
+function scanStatus(msg, pct) {
+  $('#scan-status').textContent = msg;
+  if (pct != null) $('#scan-bar').style.width = Math.round(pct * 100) + '%';
+}
+
+$('#scan-btn').addEventListener('click', () => $('#scan-input').click());
+$('#scan-close').addEventListener('click', closeScanModal);
+$('#scan-cancel').addEventListener('click', closeScanModal);
+$('#scan-modal').addEventListener('click', (e) => {
+  if (e.target.id === 'scan-modal') closeScanModal();
+});
+
+$('#scan-input').addEventListener('change', async (e) => {
+  const file = e.target.files?.[0];
+  e.target.value = ''; // מאפשר לבחור שוב את אותו קובץ
+  if (!file) return;
+
+  openScanModal();
+  try {
+    scanStatus('טוען את הסורק…', 0.05);
+    const Tesseract = await loadTesseract();
+
+    scanStatus('קורא את התמונה…', 0.15);
+    const { data } = await Tesseract.recognize(file, 'heb+eng', {
+      logger: (m) => {
+        if (m.status === 'recognizing text') scanStatus('מזהה טקסט…', 0.2 + m.progress * 0.7);
+      },
+    });
+
+    scanStatus('מנתח עסקאות…', 0.95);
+    const result = await api('/api/receipt/parse', {
+      method: 'POST',
+      body: JSON.stringify({ text: data?.text ?? '' }),
+    });
+
+    scanItems = result.items ?? [];
+    scanCategories = result.categories ?? [];
+    if (!scanItems.length) {
+      $('#scan-progress').hidden = true;
+      $('#scan-results').hidden = false;
+      $('#scan-rows').innerHTML =
+        '<div class="chart-empty">לא זוהו עסקאות בתמונה.<br>נסו צילום מסך ברור יותר, או הוסיפו ידנית.</div>';
+      $('#scan-user-tabs').innerHTML = '';
+      $('#scan-title').textContent = 'לא נמצאו עסקאות';
+      return;
+    }
+    renderScanResults();
+  } catch (ex) {
+    $('#scan-progress').hidden = true;
+    $('#scan-results').hidden = false;
+    $('#scan-rows').innerHTML = `<div class="chart-empty">${esc(ex.message)}</div>`;
+    $('#scan-title').textContent = 'הסריקה נכשלה';
+  }
+});
+
+function renderScanResults() {
+  $('#scan-progress').hidden = true;
+  $('#scan-results').hidden = false;
+  $('#scan-confirm').hidden = false;
+  $('#scan-title').textContent = `זוהו ${scanItems.length} עסקאות`;
+
+  const users = state.data?.users ?? [];
+  $('#scan-user-tabs').innerHTML = users
+    .map(
+      (u) =>
+        `<button type="button" class="tab ${u.id === state.activeUserId ? 'active' : ''}" data-scan-uid="${u.id}">${esc(u.name)}</button>`
+    )
+    .join('');
+
+  const catOptions = (selectedId) =>
+    scanCategories
+      .map(
+        (c) =>
+          `<option value="${c.id}" ${c.id === selectedId ? 'selected' : ''}>${esc(c.icon || '')} ${esc(c.name)}</option>`
+      )
+      .join('');
+
+  $('#scan-rows').innerHTML = scanItems
+    .map((it, i) => {
+      const warn = it.outsideCurrentWeek
+        ? `<span class="scan-warn" title="ההוצאה תירשם לשבוע הנוכחי">📅 ${esc(it.date)} — מחוץ לשבוע הנוכחי</span>`
+        : it.date
+          ? `<span class="scan-date">${esc(it.date)}</span>`
+          : '';
+      const guessTag = it.matched
+        ? '<span class="scan-tag ok">זוהתה אוטומטית</span>'
+        : '<span class="scan-tag manual">בחרו קטגוריה</span>';
+      return `
+      <div class="scan-row ${it.matched ? '' : 'needs-attention'}">
+        <label class="scan-check">
+          <input type="checkbox" data-scan-i="${i}" checked />
+        </label>
+        <div class="scan-main">
+          <div class="scan-line1">
+            <b class="scan-merchant">${esc(it.merchant) || '<i>ללא שם</i>'}</b>
+            <span class="scan-amount">${money(it.amount)}</span>
+          </div>
+          <div class="scan-line2">${guessTag}${warn}</div>
+          <select class="scan-cat" data-scan-cat="${i}">${catOptions(it.category_id)}</select>
+        </div>
+      </div>`;
+    })
+    .join('');
+}
+
+$('#scan-user-tabs').addEventListener('click', (e) => {
+  const id = e.target.dataset.scanUid;
+  if (!id) return;
+  state.activeUserId = Number(id);
+  localStorage.setItem('activeUserId', id);
+  renderScanResults();
+});
+
+$('#scan-confirm').addEventListener('click', async () => {
+  const err = $('#scan-error');
+  err.hidden = true;
+  const chosen = [];
+  document.querySelectorAll('[data-scan-i]').forEach((cb) => {
+    if (!cb.checked) return;
+    const i = Number(cb.dataset.scanI);
+    const sel = document.querySelector(`[data-scan-cat="${i}"]`);
+    chosen.push({
+      amount: scanItems[i].amount,
+      category_id: Number(sel.value),
+      note: scanItems[i].merchant,
+    });
+  });
+
+  if (!chosen.length) {
+    err.textContent = 'לא נבחרה אף עסקה';
+    err.hidden = false;
+    return;
+  }
+
+  try {
+    const r = await api('/api/expenses/bulk', {
+      method: 'POST',
+      body: JSON.stringify({ user_id: state.activeUserId, items: chosen }),
+    });
+    closeScanModal();
+    scrollToTotalsThen(() => {
+      loadState();
+      toast(`נוספו ${r.added} הוצאות ✓`);
+    });
+  } catch (ex) {
+    err.textContent = ex.message;
+    err.hidden = false;
+  }
+});
+
 // ----- זמן אמת -----
 function connectRealtime() {
   const es = new EventSource('/api/events');
@@ -573,6 +844,12 @@ function esc(s) {
 function initials(name) {
   const parts = String(name || '').trim().split(/\s+/);
   return esc((parts[0]?.[0] || '') + (parts[1]?.[0] || '')) || '•';
+}
+
+// אייקון הקטגוריה מגיע מהשרת (מקור אמת יחיד) לפי שם הקטגוריה.
+function iconFor(categoryName) {
+  const c = state.data?.categories?.find((x) => x.name === categoryName);
+  return esc(c?.icon || '🏷️');
 }
 function formatDate(iso) {
   return new Date(`${iso}T00:00:00`).toLocaleDateString('he-IL', { day: 'numeric', month: 'numeric' });

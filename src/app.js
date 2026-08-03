@@ -2,13 +2,16 @@ import express from 'express';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { weekStart, weekEnd, addDays, isValidDateStr } from './week.js';
+import { parseTransactions } from './receipt.js';
+import { guessCategory, categoryIcon } from './merchants.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 // בונה את אפליקציית ה-Express סביב חיבור DB נתון (מאפשר בדיקות עם DB זמני).
 export function createApp(db) {
   const app = express();
-  app.use(express.json());
+  // גבול גדול יחסית: טקסט OCR מצילום מסך יכול להיות ארוך.
+  app.use(express.json({ limit: '1mb' }));
   app.use(express.static(join(__dirname, '..', 'public')));
 
   // עוטף ראוטים אסינכרוניים כך ששגיאות יגיעו ל-error handler ולא יפילו את השרת.
@@ -214,7 +217,10 @@ export function createApp(db) {
       currentWeek,
       users,
       household,
-      categories: await db.all('SELECT id, name FROM categories ORDER BY name'),
+      categories: (await db.all('SELECT id, name FROM categories ORDER BY name')).map((c) => ({
+        ...c,
+        icon: categoryIcon(c.name),
+      })),
       expenses,
       byCategory,
       trend: await weeklyTrend(currentWeek),
@@ -253,6 +259,66 @@ export function createApp(db) {
     );
     broadcast();
     res.status(201).json({ id: info.lastInsertRowid });
+  }));
+
+  // ניתוח טקסט שנסרק מצילום מסך של עסקאות, והצעת קטגוריה לכל שורה.
+  // לא שומר כלום - רק מחזיר מועמדים לאישור המשתמש.
+  app.post('/api/receipt/parse', wrap(async (req, res) => {
+    const text = String(req.body?.text ?? '');
+    if (!text.trim()) return res.status(400).json({ error: 'לא זוהה טקסט בתמונה' });
+
+    const categories = (await db.all('SELECT id, name FROM categories ORDER BY name')).map((c) => ({
+      ...c,
+      icon: categoryIcon(c.name),
+    }));
+    const current = weekStart();
+
+    const items = parseTransactions(text).map((t) => {
+      const { category, matched } = guessCategory(t.merchant, categories);
+      return {
+        merchant: t.merchant,
+        amount: t.amount,
+        date: t.date,
+        // הוצאה נרשמת תמיד לשבוע הנוכחי; מסמנים אם התאריך שייך לשבוע אחר.
+        outsideCurrentWeek: t.date ? weekStart(new Date(`${t.date}T12:00:00`)) !== current : false,
+        category_id: category?.id ?? null,
+        category_name: category?.name ?? null,
+        category_icon: category?.icon ?? null,
+        matched,
+      };
+    });
+
+    res.json({ items, categories });
+  }));
+
+  // הוספת כמה הוצאות בבת אחת (אחרי אישור המשתמש במסך הסריקה).
+  app.post('/api/expenses/bulk', wrap(async (req, res) => {
+    const items = Array.isArray(req.body?.items) ? req.body.items : null;
+    const userId = req.body?.user_id;
+    if (!items?.length) return res.status(400).json({ error: 'לא נשלחו הוצאות' });
+    if (items.length > 50) return res.status(400).json({ error: 'יותר מדי הוצאות בבת אחת' });
+    if (!(await db.get('SELECT id FROM users WHERE id = ?', [userId ?? null]))) {
+      return res.status(400).json({ error: 'משתמש לא קיים' });
+    }
+
+    const week = weekStart();
+    let added = 0;
+    for (const item of items) {
+      const amount = Number(item?.amount);
+      if (!Number.isFinite(amount) || amount <= 0) continue;
+      if (!(await db.get('SELECT id FROM categories WHERE id = ?', [item?.category_id ?? null]))) {
+        continue;
+      }
+      await db.run(
+        'INSERT INTO expenses (user_id, category_id, amount, note, week_start) VALUES (?, ?, ?, ?, ?)',
+        [userId, item.category_id, round2(amount), String(item?.note ?? '').trim().slice(0, 200), week]
+      );
+      added += 1;
+    }
+
+    if (!added) return res.status(400).json({ error: 'אף הוצאה לא הייתה תקינה' });
+    broadcast();
+    res.status(201).json({ added });
   }));
 
   // מחיקת הוצאה (תיקון טעות הקלדה).
@@ -421,14 +487,15 @@ function renderReportHtml(s) {
   :root{--ink:#2c3220;--muted:#9b9684;--line:#e7e3d6;--brand:#3d4a2c;--sage:#8b9a5b;--bg:#f3f0e7;--card:#fbf9f3;--spent:#b5654a;--rem:#5e7d43}
   *{box-sizing:border-box}
   body{margin:0;background:var(--bg);color:var(--ink);font-family:"Segoe UI","Noto Sans Hebrew",Arial,sans-serif;line-height:1.6;padding:24px}
-  .sheet{max-width:820px;margin:0 auto;background:var(--card);border-radius:20px;padding:32px;box-shadow:0 6px 24px rgba(60,60,40,.08)}
+  .sheet{max-width:820px;margin:0 auto;background:var(--card);border-radius:20px;padding:32px;box-shadow:0 6px 24px rgba(60,60,40,.08);overflow:hidden}
   header{border-bottom:2px solid var(--brand);padding-bottom:16px;margin-bottom:24px;display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:8px}
   h1{margin:0;font-size:1.7rem;color:var(--brand)}
   .sub{color:var(--muted);font-size:.95rem}
-  .cards{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:28px}
-  .kpi{background:var(--bg);border-radius:14px;padding:16px;text-align:center}
+  /* auto-fit + minmax כדי שהכרטיסים ירדו לשורה נוספת במסך צר במקום לגלוש */
+  .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(96px,1fr));gap:10px;margin-bottom:28px}
+  .kpi{background:var(--bg);border-radius:14px;padding:16px;text-align:center;min-width:0}
   .kpi .l{font-size:.82rem;color:var(--muted)}
-  .kpi .v{font-size:1.6rem;font-weight:800}
+  .kpi .v{font-size:1.6rem;font-weight:800;overflow-wrap:anywhere}
   .kpi .v.spent{color:var(--spent)} .kpi .v.rem{color:var(--rem)}
   h2{font-size:1.15rem;color:var(--brand);margin:0 0 10px;border-inline-start:4px solid var(--sage);padding-inline-start:10px}
   table{width:100%;border-collapse:collapse;margin-bottom:8px;font-size:.92rem}
@@ -442,6 +509,16 @@ function renderReportHtml(s) {
   .muted{color:var(--muted);text-align:center}
   .print-btn{display:inline-block;margin:0 auto 20px;background:var(--brand);color:#fff;border:none;padding:11px 22px;border-radius:999px;font-size:1rem;cursor:pointer;font-family:inherit}
   .toolbar{text-align:center}
+  @media (max-width:560px){
+    body{padding:12px}
+    .sheet{padding:18px;border-radius:16px}
+    h1{font-size:1.35rem}
+    .kpi{padding:11px 6px}
+    .kpi .l{font-size:.72rem}
+    .kpi .v{font-size:1.05rem}
+    table{font-size:.85rem}
+    th,td{padding:7px 5px}
+  }
   @media print{body{background:#fff;padding:0}.sheet{box-shadow:none;border-radius:0;max-width:none}.no-print{display:none}}
 </style></head>
 <body>
