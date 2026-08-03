@@ -624,22 +624,48 @@ navButtons.forEach((btn) =>
     if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
   })
 );
-// סימון הסקשן הפעיל בעת גלילה
-if ('IntersectionObserver' in window) {
-  const io = new IntersectionObserver(
-    (entries) => {
-      entries.forEach((en) => {
-        if (!en.isIntersecting) return;
-        navButtons.forEach((b) => b.classList.toggle('active', b.dataset.goto === en.target.id));
-      });
-    },
-    { rootMargin: '-40% 0px -55% 0px' }
-  );
-  ['sec-overview', 'sec-stats', 'sec-add', 'sec-list', 'sec-settings'].forEach((id) => {
-    const el = document.getElementById(id);
-    if (el) io.observe(el);
-  });
+// סימון הסקשן הפעיל בעת גלילה.
+// מחושב מפורשות (ולא ב-IntersectionObserver) כדי שראש העמוד תמיד יסמן
+// "סקירה" ותחתית העמוד תמיד תסמן "הגדרות".
+const NAV_SECTIONS = ['sec-overview', 'sec-stats', 'sec-add', 'sec-list', 'sec-settings'];
+
+function updateActiveNav() {
+  const y = window.scrollY;
+  const docH = document.documentElement.scrollHeight;
+  let activeId;
+
+  if (y <= 24) {
+    activeId = NAV_SECTIONS[0]; // ראש העמוד = סקירה
+  } else if (y + window.innerHeight >= docH - 24) {
+    activeId = NAV_SECTIONS[NAV_SECTIONS.length - 1]; // תחתית = הגדרות
+  } else {
+    // הסקשן האחרון שראשו כבר עבר את קו הייחוס (רבע גובה המסך)
+    const line = y + window.innerHeight * 0.25;
+    activeId = NAV_SECTIONS[0];
+    for (const id of NAV_SECTIONS) {
+      const el = document.getElementById(id);
+      if (el && el.getBoundingClientRect().top + y <= line) activeId = id;
+    }
+  }
+
+  navButtons.forEach((b) => b.classList.toggle('active', b.dataset.goto === activeId));
 }
+
+let navTick = false;
+window.addEventListener(
+  'scroll',
+  () => {
+    if (navTick) return;
+    navTick = true;
+    requestAnimationFrame(() => {
+      navTick = false;
+      updateActiveNav();
+    });
+  },
+  { passive: true }
+);
+window.addEventListener('resize', updateActiveNav);
+updateActiveNav();
 
 // ----- סריקת צילום מסך של עסקאות -----
 // ה-OCR רץ בדפדפן (tesseract.js נטען רק בלחיצה הראשונה), והטקסט נשלח
@@ -648,6 +674,52 @@ const TESSERACT_CDN = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesserac
 let tesseractLoading = null;
 let scanItems = [];
 let scanCategories = [];
+
+// מכין את התמונה ל-OCR: הגדלה, גווני אפור והגברת ניגודיות.
+// צילומי מסך של ארנק מכילים טקסט אפור בהיר, ובלי העיבוד הזה Tesseract
+// מפספס שורות שלמות או מפצל ספרות.
+function preprocessImage(file) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      // מגדילים לרוחב ~1400px (עוזר מאוד לזיהוי), עם תקרה למניעת עומס זיכרון
+      const targetW = Math.min(1400, Math.max(img.width, 900));
+      let scale = targetW / img.width;
+      const MAX_PIXELS = 4_000_000;
+      if (img.width * scale * img.height * scale > MAX_PIXELS) {
+        scale = Math.sqrt(MAX_PIXELS / (img.width * img.height));
+      }
+      const w = Math.round(img.width * scale);
+      const h = Math.round(img.height * scale);
+
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(img, 0, 0, w, h);
+
+      const data = ctx.getImageData(0, 0, w, h);
+      const px = data.data;
+      // גווני אפור + מתיחת ניגודיות סביב סף בינוני
+      for (let i = 0; i < px.length; i += 4) {
+        const g = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+        // כל מה שבהיר מ-190 -> לבן; כהה מ-110 -> שחור; באמצע נמתח ליניארית
+        let v;
+        if (g > 190) v = 255;
+        else if (g < 110) v = 0;
+        else v = ((g - 110) / 80) * 255;
+        px[i] = px[i + 1] = px[i + 2] = v;
+        px[i + 3] = 255;
+      }
+      ctx.putImageData(data, 0, 0);
+      canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('עיבוד התמונה נכשל'))), 'image/png');
+      URL.revokeObjectURL(img.src);
+    };
+    img.onerror = () => reject(new Error('לא הצלחנו לקרוא את התמונה'));
+    img.src = URL.createObjectURL(file);
+  });
+}
 
 function loadTesseract() {
   if (window.Tesseract) return Promise.resolve(window.Tesseract);
@@ -662,14 +734,16 @@ function loadTesseract() {
   return tesseractLoading;
 }
 
-function openScanModal() {
+function openScanModal(mode = 'scan') {
   $('#scan-modal').hidden = false;
-  $('#scan-progress').hidden = false;
+  $('#scan-progress').hidden = mode !== 'scan';
+  $('#paste-area').hidden = mode !== 'paste';
   $('#scan-results').hidden = true;
   $('#scan-confirm').hidden = true;
   $('#scan-error').hidden = true;
+  $('#paste-error').hidden = true;
   $('#scan-bar').style.width = '0%';
-  $('#scan-title').textContent = 'סריקת עסקאות';
+  $('#scan-title').textContent = mode === 'paste' ? 'הדבקת טקסט' : 'סריקת עסקאות';
 }
 
 function closeScanModal() {
@@ -682,6 +756,40 @@ function scanStatus(msg, pct) {
 }
 
 $('#scan-btn').addEventListener('click', () => $('#scan-input').click());
+
+// מסלול הדבקת טקסט: מדויק יותר מ-OCR בדפדפן, כי הוא משתמש בזיהוי
+// הטקסט של מערכת ההפעלה (למשל Live Text באייפון).
+$('#paste-btn').addEventListener('click', () => {
+  openScanModal('paste');
+  $('#paste-text').value = '';
+  setTimeout(() => $('#paste-text').focus(), 100);
+});
+
+$('#paste-go').addEventListener('click', async () => {
+  const err = $('#paste-error');
+  err.hidden = true;
+  const text = $('#paste-text').value;
+  if (!text.trim()) {
+    err.textContent = 'לא הודבק טקסט';
+    err.hidden = false;
+    return;
+  }
+  try {
+    const result = await api('/api/receipt/parse', { method: 'POST', body: JSON.stringify({ text }) });
+    scanItems = result.items ?? [];
+    scanCategories = result.categories ?? [];
+    if (!scanItems.length) {
+      err.textContent = 'לא זוהו עסקאות בטקסט. ודאו שיש סכומים (למשל ₪45.00).';
+      err.hidden = false;
+      return;
+    }
+    $('#paste-area').hidden = true;
+    renderScanResults();
+  } catch (ex) {
+    err.textContent = ex.message;
+    err.hidden = false;
+  }
+});
 $('#scan-close').addEventListener('click', closeScanModal);
 $('#scan-cancel').addEventListener('click', closeScanModal);
 $('#scan-modal').addEventListener('click', (e) => {
@@ -698,17 +806,39 @@ $('#scan-input').addEventListener('change', async (e) => {
     scanStatus('טוען את הסורק…', 0.05);
     const Tesseract = await loadTesseract();
 
-    scanStatus('קורא את התמונה…', 0.15);
-    const { data } = await Tesseract.recognize(file, 'heb+eng', {
+    scanStatus('מכין את התמונה…', 0.12);
+    const prepared = await preprocessImage(file);
+
+    // שני מעברי OCR על אותה תמונה:
+    // א. עברית+אנגלית - לשמות בתי העסק ולתאריכים
+    // ב. אנגלית בלבד עם רשימת תווים ספרתית - לסכומים.
+    // המודל העברי פוגע קשות בזיהוי ספרות (נמדד: 2/10 מול 10/10),
+    // ולכן הסכומים נלקחים אך ורק מהמעבר הספרתי.
+    scanStatus('קורא שמות בתי עסק…', 0.2);
+    const namesRes = await Tesseract.recognize(prepared, 'heb+eng', {
       logger: (m) => {
-        if (m.status === 'recognizing text') scanStatus('מזהה טקסט…', 0.2 + m.progress * 0.7);
+        if (m.status === 'recognizing text') scanStatus('קורא שמות בתי עסק…', 0.2 + m.progress * 0.35);
       },
+      tessedit_pageseg_mode: '6',
+      preserve_interword_spaces: '1',
+    });
+
+    scanStatus('קורא סכומים…', 0.58);
+    const amountsRes = await Tesseract.recognize(prepared, 'eng', {
+      logger: (m) => {
+        if (m.status === 'recognizing text') scanStatus('קורא סכומים…', 0.58 + m.progress * 0.35);
+      },
+      tessedit_pageseg_mode: '6',
+      tessedit_char_whitelist: '0123456789.,₪ ',
     });
 
     scanStatus('מנתח עסקאות…', 0.95);
     const result = await api('/api/receipt/parse', {
       method: 'POST',
-      body: JSON.stringify({ text: data?.text ?? '' }),
+      body: JSON.stringify({
+        text: namesRes?.data?.text ?? '',
+        amountsText: amountsRes?.data?.text ?? '',
+      }),
     });
 
     scanItems = result.items ?? [];
@@ -733,6 +863,7 @@ $('#scan-input').addEventListener('change', async (e) => {
 
 function renderScanResults() {
   $('#scan-progress').hidden = true;
+  $('#paste-area').hidden = true;
   $('#scan-results').hidden = false;
   $('#scan-confirm').hidden = false;
   $('#scan-title').textContent = `זוהו ${scanItems.length} עסקאות`;
@@ -770,8 +901,10 @@ function renderScanResults() {
         </label>
         <div class="scan-main">
           <div class="scan-line1">
-            <b class="scan-merchant">${esc(it.merchant) || '<i>ללא שם</i>'}</b>
-            <span class="scan-amount">${money(it.amount)}</span>
+            <input class="scan-name-in" type="text" maxlength="60" value="${esc(it.merchant)}"
+                   placeholder="שם בית העסק" data-scan-name="${i}" />
+            <input class="scan-amount-in" type="number" inputmode="decimal" min="0.01" step="0.01"
+                   value="${it.amount}" data-scan-amount="${i}" />
           </div>
           <div class="scan-line2">${guessTag}${warn}</div>
           <select class="scan-cat" data-scan-cat="${i}">${catOptions(it.category_id)}</select>
@@ -793,17 +926,28 @@ $('#scan-confirm').addEventListener('click', async () => {
   const err = $('#scan-error');
   err.hidden = true;
   const chosen = [];
+  let invalid = 0;
   document.querySelectorAll('[data-scan-i]').forEach((cb) => {
     if (!cb.checked) return;
     const i = Number(cb.dataset.scanI);
-    const sel = document.querySelector(`[data-scan-cat="${i}"]`);
+    // הערכים נלקחים מהשדות שניתנים לעריכה, כדי שתיקון ידני ייכנס לחשבון
+    const amount = Number(document.querySelector(`[data-scan-amount="${i}"]`).value);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      invalid += 1;
+      return;
+    }
     chosen.push({
-      amount: scanItems[i].amount,
-      category_id: Number(sel.value),
-      note: scanItems[i].merchant,
+      amount,
+      category_id: Number(document.querySelector(`[data-scan-cat="${i}"]`).value),
+      note: document.querySelector(`[data-scan-name="${i}"]`).value.trim(),
     });
   });
 
+  if (invalid) {
+    err.textContent = `${invalid} שורות עם סכום לא תקין — תקנו אותן או בטלו את הסימון`;
+    err.hidden = false;
+    return;
+  }
   if (!chosen.length) {
     err.textContent = 'לא נבחרה אף עסקה';
     err.hidden = false;

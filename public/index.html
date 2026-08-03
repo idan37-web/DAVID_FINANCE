@@ -91,8 +91,14 @@
           <button type="button" id="scan-btn" class="btn-scan">
             📷 סריקת צילום מסך של עסקאות
           </button>
+          <button type="button" id="paste-btn" class="btn-scan alt">
+            📋 הדבקת טקסט מהעסקאות
+          </button>
           <p class="setting-hint">
-            צלמו/צרפו צילום מסך מהארנק (Apple Pay) או מאפליקציית האשראי — הסכומים והקטגוריות יזוהו אוטומטית.
+            צרפו צילום מסך מהארנק (Apple Pay) או מאפליקציית האשראי — הסכומים והקטגוריות יזוהו אוטומטית.
+            <br />
+            <b>טיפ:</b> באייפון אפשר ללחוץ ארוכות על הצילום בגלריה, לבחור את הטקסט ולהעתיק — ואז להשתמש
+            ב"הדבקת טקסט". התוצאה מדויקת יותר.
           </p>
           <input type="file" id="scan-input" accept="image/*" hidden />
         </section>
@@ -165,6 +171,15 @@
           <div class="spinner"></div>
           <p id="scan-status">מכינים את הסורק…</p>
           <div class="bar"><div id="scan-bar" class="bar-fill"></div></div>
+        </div>
+
+        <div id="paste-area" class="paste-area" hidden>
+          <p class="scan-lead">
+            הדביקו כאן את הטקסט שהעתקתם מרשימת העסקאות:
+          </p>
+          <textarea id="paste-text" rows="8" placeholder="שופרסל דיל&#10;₪238.00&#10;אתמול&#10;פז יעלים&#10;₪150.50&#10;28.7"></textarea>
+          <button type="button" id="paste-go" class="btn-primary full">ניתוח הטקסט</button>
+          <p id="paste-error" class="error" hidden></p>
         </div>
 
         <div id="scan-results" hidden>

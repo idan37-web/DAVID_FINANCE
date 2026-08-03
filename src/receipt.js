@@ -50,20 +50,37 @@ const HEBREW_MONTHS = {
 
 const isNoise = (line) => NOISE_PATTERNS.some((re) => re.test(line.trim()));
 
-// מוצא סכום בשורה. תומך ב-₪12.34 / 12.34 ₪ / -₪12 / 1,234.56
+// מנקה סימני כיווניות (RTL/LTR marks) שמופיעים הרבה בפלט OCR של עברית.
+const stripBidi = (s) => String(s ?? '').replace(/[‎‏‪-‮⁦-⁩]/g, '');
+
+// ממיר מחרוזת ספרות שה-OCR פיצל ("6 9.26") למספר תקין.
+function digitsToNumber(raw) {
+  const compact = String(raw).replace(/\s+/g, '').replace(/,/g, '');
+  // מאמתים שזה באמת מספר יחיד ולא שרשור של שני סכומים
+  if (!/^\d{1,7}([.]\d{1,2})?$/.test(compact)) return null;
+  const num = Number(compact);
+  return Number.isFinite(num) && num > 0 ? num : null;
+}
+
+// מוצא סכום בשורה. תומך ב-₪12.34 / 12.34 ₪ / -₪12 / 1,234.56,
+// וגם במקרים שבהם ה-OCR פיצל את הספרות ("₪ 6 9.26").
 export function extractAmount(line) {
-  const cleaned = String(line ?? '').replace(/[‎‏‪-‮]/g, '');
-  const patterns = [
-    /[-−]?\s*(?:₪|ils|nis)\s*([\d,]+(?:[.,]\d{1,2})?)/i,
-    /([\d,]+(?:[.,]\d{1,2})?)\s*(?:₪|ils|nis|ש["׳']?ח)/i,
-  ];
-  for (const re of patterns) {
-    const m = cleaned.match(re);
-    if (m) {
-      const num = Number(m[1].replace(/,/g, '').replace(',', '.'));
-      if (Number.isFinite(num) && num > 0) return num;
-    }
+  const cleaned = stripBidi(line);
+
+  // סכום אחרי סימן המטבע: לוקחים את כל רצף הספרות/רווחים/נקודות שאחריו
+  let m = cleaned.match(/(?:₪|ils|nis)\s*([\d][\d\s,.]*)/i);
+  if (m) {
+    const n = digitsToNumber(m[1].replace(/[.,]\s*$/, ''));
+    if (n != null) return n;
   }
+
+  // סכום לפני סימן המטבע
+  m = cleaned.match(/([\d][\d\s,.]*?)\s*(?:₪|ils|nis|ש["׳']?ח)/i);
+  if (m) {
+    const n = digitsToNumber(m[1]);
+    if (n != null) return n;
+  }
+
   return null;
 }
 
@@ -82,6 +99,21 @@ export function extractDate(line, today = new Date()) {
     const y = new Date(today);
     y.setDate(y.getDate() - 1);
     return iso(y.getFullYear(), y.getMonth() + 1, y.getDate());
+  }
+
+  // "יום שבת" / "יום שישי" - הארנק מציג ימי שבוע לעסקאות אחרונות.
+  // מפרשים כיום האחרון שחלף עם השם הזה.
+  const WEEKDAYS = { ראשון: 0, שני: 1, שלישי: 2, רביעי: 3, חמישי: 4, שישי: 5, שבת: 6 };
+  // ה-OCR לעיתים משמיט את הרווח ("יוםשבת")
+  const wd = s.match(/יום\s*(ראשון|שני|שלישי|רביעי|חמישי|שישי|שבת)/);
+  if (wd) {
+    const target = WEEKDAYS[wd[1]];
+    const d = new Date(today);
+    // אחורה עד ליום המבוקש (עד 7 ימים); אם היום הוא אותו יום - שבוע אחורה
+    let back = (d.getDay() - target + 7) % 7;
+    if (back === 0) back = 7;
+    d.setDate(d.getDate() - back);
+    return iso(d.getFullYear(), d.getMonth() + 1, d.getDate());
   }
 
   // 01/08/2026 | 1.8.26 | 01-08-2026
@@ -123,22 +155,29 @@ function looksLikeMerchant(line) {
   return true;
 }
 
-// מנקה שם בית עסק משאריות (סכום, תאריך, סימני כיווניות).
+// מנקה שם בית עסק משאריות (סכום, תאריך, חיצי ניווט, סימני כיווניות).
 function cleanMerchant(line) {
-  return String(line)
-    .replace(/[‎‏‪-‮]/g, '')
-    .replace(/[-−]?\s*(?:₪|ils|nis)\s*[\d,]+(?:[.,]\d{1,2})?/gi, '')
-    .replace(/[\d,]+(?:[.,]\d{1,2})?\s*(?:₪|ils|nis|ש["׳']?ח)/gi, '')
-    .replace(/\d{1,2}[./-]\d{1,2}([./-]\d{2,4})?/g, '')
-    .replace(/\d{1,2}:\d{2}/g, '')
+  return stripBidi(line)
+    .replace(/[-−]?\s*(?:₪|ils|nis)\s*[\d\s,.]*/gi, ' ')
+    .replace(/[\d,]+(?:[.,]\d{1,2})?\s*(?:₪|ils|nis|ש["׳']?ח)/gi, ' ')
+    .replace(/\d{1,2}[./-]\d{1,2}([./-]\d{2,4})?/g, ' ')
+    .replace(/\d{1,2}:\d{2}/g, ' ')
+    // חיצי ניווט ותווי עזר שה-OCR קולט מהממשק
+    .replace(/[<>‹›«»|]/g, ' ')
+    // ספרות בודדות שנותרו בקצוות (שאריות של סכום שלא נוקה)
+    .replace(/^\s*[\d.,]+\s+|\s+[\d.,]+\s*$/g, ' ')
     .replace(/\s{2,}/g, ' ')
     .trim()
     .slice(0, 60);
 }
 
+const CURRENCY_RE = /₪|ils|nis|ש["׳']?ח/i;
+
 // מנתח טקסט OCR שלם ומחזיר רשימת עסקאות מועמדות.
 // כל עסקה: { merchant, amount, date }
-export function parseTransactions(text, today = new Date()) {
+// opts.anchorOnCurrency - לזהות שורת עסקה לפי סימן המטבע גם כשהסכום
+// עצמו לא נקרא נכון (משמש במעבר ה-OCR שמיועד לשמות בלבד).
+export function parseTransactions(text, today = new Date(), opts = {}) {
   const lines = String(text ?? '')
     .split(/\r?\n/)
     .map((l) => l.trim())
@@ -149,7 +188,7 @@ export function parseTransactions(text, today = new Date()) {
 
   lines.forEach((line, i) => {
     const amount = extractAmount(line);
-    if (amount == null) return;
+    if (amount == null && !(opts.anchorOnCurrency && CURRENCY_RE.test(stripBidi(line)))) return;
 
     // שם בית העסק: קודם באותה שורה, אחרת בשורות הסמוכות (למעלה ואז למטה).
     let merchant = '';
@@ -169,11 +208,15 @@ export function parseTransactions(text, today = new Date()) {
       }
     }
 
-    // תאריך: מחפשים בשורה עצמה ובשורות הסמוכות.
+    // תאריך: בשורה עצמה, ואחרת בשורות שאחריה - בפריסה של ארנק התאריך
+    // מופיע מתחת לשם בית העסק. חיפוש אחורה רק כמוצא אחרון, כדי לא
+    // לתפוס בטעות את התאריך של העסקה הקודמת.
     let date = extractDate(line, today);
     if (!date) {
-      for (const j of [i + 1, i - 1, i + 2, i - 2]) {
+      for (const j of [i + 1, i + 2, i + 3, i - 1]) {
         if (j < 0 || j >= lines.length) continue;
+        // לא חוצים אל תוך שורת עסקה אחרת
+        if (j > i && CURRENCY_RE.test(stripBidi(lines[j]))) break;
         date = extractDate(lines[j], today);
         if (date) break;
       }
@@ -183,4 +226,39 @@ export function parseTransactions(text, today = new Date()) {
   });
 
   return results;
+}
+
+// מחלץ סכומי מטבע לפי הסדר שבו הם מופיעים.
+// משמש למעבר ה-OCR ה"ספרתי" (אנגלית + רשימת תווים), שם הטקסט מסביב הוא רעש.
+// הכלל: מספר עם בדיוק שתי ספרות עשרוניות, שאינו חלק מתאריך (25.7.2026)
+// ואינו חלק ממספר ארוך יותר.
+export function extractOrderedAmounts(text) {
+  const cleaned = stripBidi(text);
+  const re = /(?<![\d.,])(\d{1,6})[.,](\d{2})(?![.,]?\d)/g;
+  const out = [];
+  for (const m of cleaned.matchAll(re)) {
+    const num = Number(`${m[1]}.${m[2]}`);
+    if (Number.isFinite(num) && num > 0) out.push(num);
+  }
+  return out;
+}
+
+// ממזג שני מעברי OCR על אותה תמונה:
+//   namesText   - עברית+אנגלית: נותן שמות בתי עסק ותאריכים אמינים
+//   amountsText - אנגלית בלבד עם רשימת תווים ספרתית: נותן סכומים אמינים
+// המודל העברי פוגע קשות בזיהוי ספרות, ולכן הסכומים נלקחים רק מהמעבר הספרתי.
+// השיוך נעשה לפי סדר, כי רשימת עסקאות היא רשימה אנכית אחידה.
+export function mergeTwoPass(namesText, amountsText, today = new Date()) {
+  const base = parseTransactions(namesText, today, { anchorOnCurrency: true });
+  const amounts = extractOrderedAmounts(amountsText);
+  if (!amounts.length) return base;
+
+  // אם מספר הפריטים תואם - שיוך אחד לאחד. אחרת נשענים על הסדר עד
+  // לקצר שביניהם, ומסמנים את מה שלא הצלחנו לאמת.
+  return base.map((row, i) => {
+    const amount = amounts[i];
+    return amount == null
+      ? { ...row, amountUncertain: true }
+      : { ...row, amount, amountUncertain: false };
+  });
 }

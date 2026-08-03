@@ -2,7 +2,7 @@ import express from 'express';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { weekStart, weekEnd, addDays, isValidDateStr } from './week.js';
-import { parseTransactions } from './receipt.js';
+import { parseTransactions, mergeTwoPass } from './receipt.js';
 import { guessCategory, categoryIcon } from './merchants.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -265,6 +265,8 @@ export function createApp(db) {
   // לא שומר כלום - רק מחזיר מועמדים לאישור המשתמש.
   app.post('/api/receipt/parse', wrap(async (req, res) => {
     const text = String(req.body?.text ?? '');
+    // amountsText מגיע ממעבר OCR נפרד (ספרות בלבד) שמדויק הרבה יותר לסכומים.
+    const amountsText = String(req.body?.amountsText ?? '');
     if (!text.trim()) return res.status(400).json({ error: 'לא זוהה טקסט בתמונה' });
 
     const categories = (await db.all('SELECT id, name FROM categories ORDER BY name')).map((c) => ({
@@ -273,20 +275,26 @@ export function createApp(db) {
     }));
     const current = weekStart();
 
-    const items = parseTransactions(text).map((t) => {
-      const { category, matched } = guessCategory(t.merchant, categories);
-      return {
-        merchant: t.merchant,
-        amount: t.amount,
-        date: t.date,
-        // הוצאה נרשמת תמיד לשבוע הנוכחי; מסמנים אם התאריך שייך לשבוע אחר.
-        outsideCurrentWeek: t.date ? weekStart(new Date(`${t.date}T12:00:00`)) !== current : false,
-        category_id: category?.id ?? null,
-        category_name: category?.name ?? null,
-        category_icon: category?.icon ?? null,
-        matched,
-      };
-    });
+    const parsed = amountsText.trim()
+      ? mergeTwoPass(text, amountsText)
+      : parseTransactions(text);
+
+    const items = parsed
+      .filter((t) => Number.isFinite(t.amount) && t.amount > 0)
+      .map((t) => {
+        const { category, matched } = guessCategory(t.merchant, categories);
+        return {
+          merchant: t.merchant,
+          amount: t.amount,
+          date: t.date,
+          // הוצאה נרשמת תמיד לשבוע הנוכחי; מסמנים אם התאריך שייך לשבוע אחר.
+          outsideCurrentWeek: t.date ? weekStart(new Date(`${t.date}T12:00:00`)) !== current : false,
+          category_id: category?.id ?? null,
+          category_name: category?.name ?? null,
+          category_icon: category?.icon ?? null,
+          matched,
+        };
+      });
 
     res.json({ items, categories });
   }));

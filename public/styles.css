@@ -326,7 +326,9 @@ button { font: inherit; cursor: pointer; border: none; }
 .bottom-nav button {
   background: transparent; color: rgba(244, 242, 233, 0.62);
   display: flex; flex-direction: column; align-items: center; gap: 3px;
-  font-size: 0.66rem; padding: 7px 4px; flex: 1;
+  font-size: 0.66rem; padding: 7px 2px; flex: 1;
+  /* margin מצר מעט את רקע הטאב הפעיל בלי לפגוע ברווח בין הכפתורים */
+  margin: 0 5px;
   border-radius: 14px; position: relative;
   transition: color 0.18s, background 0.18s, transform 0.18s;
 }
@@ -377,6 +379,17 @@ button { font: inherit; cursor: pointer; border: none; }
 }
 .btn-scan:hover { background: #dde3c8; }
 .btn-scan:active { transform: scale(0.99); }
+.btn-scan.alt { margin-top: 8px; border-style: solid; border-color: var(--line); background: var(--card-soft); }
+.btn-scan.alt:hover { background: var(--tint); }
+
+.paste-area { padding: 18px 20px; }
+.paste-area textarea {
+  width: 100%; font: inherit; font-size: 0.9rem;
+  padding: 12px; border-radius: 12px; border: 1px solid var(--line);
+  background: var(--card-soft); color: var(--ink); resize: vertical;
+  margin-bottom: 12px;
+}
+.paste-area textarea:focus { outline: 2px solid var(--brand-2); border-color: var(--brand-2); background: #fff; }
 
 /* ----- חלון מודאלי ----- */
 .modal {
@@ -431,9 +444,16 @@ button { font: inherit; cursor: pointer; border: none; }
 .scan-row.needs-attention { border-color: #e0cf9a; background: #faf4e4; }
 .scan-check input { width: auto; transform: scale(1.25); accent-color: var(--brand); cursor: pointer; margin-top: 3px; }
 .scan-main { flex: 1; min-width: 0; }
-.scan-line1 { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; }
-.scan-merchant { font-size: 0.95rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.scan-amount { font-weight: 800; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.scan-line1 { display: flex; gap: 8px; align-items: center; }
+.scan-name-in {
+  flex: 1; min-width: 0; font-size: 0.9rem; font-weight: 600;
+  padding: 8px 10px; background: #fff;
+}
+.scan-amount-in {
+  width: 92px; flex: 0 0 auto; font-weight: 800;
+  font-variant-numeric: tabular-nums; text-align: center;
+  padding: 8px 6px; background: #fff;
+}
 .scan-line2 { display: flex; gap: 8px; flex-wrap: wrap; margin: 5px 0 8px; }
 .scan-tag { font-size: 0.68rem; font-weight: 700; padding: 3px 9px; border-radius: 999px; }
 .scan-tag.ok { background: #e2ead2; color: #4e6b33; }

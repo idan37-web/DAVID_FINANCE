@@ -1,7 +1,18 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseTransactions, extractAmount, extractDate } from '../src/receipt.js';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+import {
+  parseTransactions,
+  extractAmount,
+  extractDate,
+  extractOrderedAmounts,
+  mergeTwoPass,
+} from '../src/receipt.js';
 import { canonicalCategory, guessCategory, categoryIcon } from '../src/merchants.js';
+
+const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), 'fixtures');
 
 const TODAY = new Date('2026-08-03T12:00:00Z');
 
@@ -60,6 +71,98 @@ test('parseTransactions מתעלם משורות רעש (כרטיס, סטטוס)'
   const rows = parseTransactions('כרטיס אשראי\n•••• 5678\nאושר\nרמי לוי\n₪89.90', TODAY);
   assert.equal(rows.length, 1);
   assert.equal(rows[0].merchant, 'רמי לוי');
+});
+
+test('extractAmount עמיד לספרות שה-OCR פיצל', () => {
+  // התקלה שהתגלתה בפועל: "₪ 6 9.26" נקרא כ-6 במקום 69.26
+  assert.equal(extractAmount('₪ 6 9.26'), 69.26);
+  assert.equal(extractAmount('₪ 1 4.60'), 14.6);
+  assert.equal(extractAmount('‏₪ 69.26'), 69.26, 'סימני כיווניות RTL');
+  assert.equal(extractAmount('₪ 12 3.45'), 123.45);
+  // לא ממציא מספר משרשור של שני סכומים
+  assert.equal(extractAmount('₪10.00 ₪20.00'), 10);
+});
+
+test('extractDate מזהה ימי שבוע בעברית', () => {
+  // 2026-08-03 הוא יום שני
+  assert.equal(extractDate('יום שבת', TODAY), '2026-08-01');
+  assert.equal(extractDate('יום שישי', TODAY), '2026-07-31');
+  assert.equal(extractDate('יום שלישי', TODAY), '2026-07-28');
+  assert.equal(extractDate('יום שני', TODAY), '2026-07-27', 'אותו יום = שבוע אחורה');
+});
+
+test('parseTransactions מנתח רשימת ארנק אמיתית (בתי עסק באנגלית)', () => {
+  const text = `
+    עסקאות אחרונות
+    am:pm
+    ₪ 69.26
+    קרית אונו, מחוז תל אביב
+    אתמול
+    Baloona
+    ₪ 45.00
+    קרית אונו, מחוז תל אביב
+    יום שבת
+    Hen Ba Gina
+    ₪ 56.00
+    יום שבת
+    Bella Market
+    ₪ 14.80
+    24.7.2026
+  `;
+  const rows = parseTransactions(text, TODAY);
+  assert.equal(rows.length, 4, 'כל ארבע העסקאות נקלטות');
+  assert.deepEqual(
+    rows.map((r) => r.amount),
+    [69.26, 45, 56, 14.8]
+  );
+  assert.equal(rows[0].merchant, 'am:pm');
+  assert.equal(rows[0].date, '2026-08-02');
+  assert.equal(rows[3].merchant, 'Bella Market');
+  assert.equal(rows[3].date, '2026-07-24');
+});
+
+test('extractOrderedAmounts מחלץ סכומים ומדלג על תאריכים ורעש', () => {
+  // "25.7.2026" הוא תאריך ולא סכום; "9.0.17" הוא רעש OCR
+  const text = '1816\n69.26\n99.00 9.0.17\n25.7.2026\n14.60\n';
+  assert.deepEqual(extractOrderedAmounts(text), [69.26, 99, 14.6]);
+});
+
+// רגרסיה על תקלה אמיתית: מתוך 11 עסקאות בצילום מסך של ארנק נקלטה אחת,
+// בסכום שגוי (₪6 במקום ₪69.26). הסיבה: המודל העברי הורס זיהוי ספרות.
+// הפתרון: מעבר OCR נפרד לספרות, ומיזוג לפי סדר.
+test('מיזוג שני מעברי OCR על צילום ארנק אמיתי', () => {
+  const namesText = readFileSync(join(FIXTURES, 'wallet-ocr-names.txt'), 'utf8');
+  const amountsText = readFileSync(join(FIXTURES, 'wallet-ocr-amounts.txt'), 'utf8');
+
+  // לפני התיקון: מעבר יחיד מזהה עסקה אחת בלבד, בסכום שגוי
+  const singlePass = parseTransactions(namesText, TODAY);
+  assert.ok(singlePass.length <= 1, 'מעבר יחיד אכן נכשל על הקלט הזה');
+
+  const rows = mergeTwoPass(namesText, amountsText, TODAY);
+  assert.equal(rows.length, 10, 'כל העסקאות נקלטות');
+  assert.deepEqual(
+    rows.map((r) => r.amount),
+    [69.26, 99, 45, 56, 18, 10, 14.6, 14.8, 28, 19.9]
+  );
+  assert.deepEqual(
+    rows.map((r) => r.merchant),
+    [
+      'am:pm',
+      'קי.אס.פי',
+      'Baloona',
+      'Hen Ba Gina',
+      'Rani Aim Nihol Gany Tikva',
+      'Belo',
+      'Quicky',
+      'Bella Market',
+      'Tamboria',
+      'Quicky',
+    ]
+  );
+  // תאריכים יחסיים ומפורשים
+  assert.equal(rows[0].date, '2026-08-02', 'אתמול');
+  assert.equal(rows[2].date, '2026-08-01', 'יום שבת');
+  assert.equal(rows[7].date, '2026-07-24', '24.7.2026');
 });
 
 test('parseTransactions מחזיר רשימה ריקה לטקסט ללא סכומים', () => {
