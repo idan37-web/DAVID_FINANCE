@@ -9,6 +9,8 @@ import {
   extractDate,
   extractOrderedAmounts,
   mergeTwoPass,
+  mergeByPosition,
+  detectCurrency,
 } from '../src/receipt.js';
 import { canonicalCategory, guessCategory, categoryIcon } from '../src/merchants.js';
 
@@ -165,6 +167,64 @@ test('מיזוג שני מעברי OCR על צילום ארנק אמיתי', () 
   assert.equal(rows[7].date, '2026-07-24', '24.7.2026');
 });
 
+// רגרסיה: באותם שני צילומי מסך של אותן עסקאות, פעם נקלטו 4/4 ופעם 3/4.
+// הסיבה: ה-OCR השמיט את סימן ה-₪ בשורה אחת, ולכן היא לא זוהתה כעסקה -
+// והשיוך לפי סדר הזיז את כל הסכומים (Shuk Hayir קיבל את הסכום של Supersal).
+// הפתרון: שיוך לפי מיקום אנכי במקום לפי סדר.
+test('mergeByPosition עמיד לשורה שבה ה-OCR השמיט את סימן המטבע', () => {
+  const { nameLines, amountLines } = JSON.parse(
+    readFileSync(join(FIXTURES, 'wallet-dark-lines.json'), 'utf8')
+  );
+  // מוודאים שהקלט אכן מכיל את השורה הבעייתית - בלי ₪
+  const problem = nameLines.find((l) => l.text.includes('Supersal'));
+  assert.ok(problem && !problem.text.includes('₪'), 'שורת Supersal אכן חסרת סימן מטבע');
+
+  const rows = mergeByPosition(nameLines, amountLines, TODAY);
+  assert.equal(rows.length, 4, 'כל ארבע העסקאות נקלטות');
+  assert.deepEqual(
+    rows.map((r) => r.amount),
+    [114.93, 29.4, 5.9, 251.47]
+  );
+  assert.deepEqual(
+    rows.map((r) => r.merchant),
+    ['AliExpress', 'Supersal Dil', 'Shuk Hayir', 'פז מנחם - Yellow']
+  );
+  assert.equal(rows[2].merchant, 'Shuk Hayir');
+  assert.equal(rows[2].amount, 5.9, 'הסכום הנכון, לא זה של השורה שמעל');
+  assert.deepEqual(
+    rows.map((r) => r.date),
+    ['2026-07-20', '2026-06-19', '2026-05-24', '2026-05-12']
+  );
+});
+
+test('זיהוי מטבע זר', () => {
+  assert.equal(detectCurrency('€ 45.00'), 'EUR');
+  assert.equal(detectCurrency('$12.50'), 'USD');
+  assert.equal(detectCurrency('£9.99'), 'GBP');
+  assert.equal(detectCurrency('₪ 45.00'), 'ILS');
+  assert.equal(detectCurrency('45.00'), 'ILS', 'ברירת מחדל: שקל');
+  // סכומים במטבע זר נקלטים ולא מפוספסים
+  assert.equal(extractAmount('€ 45.00'), 45);
+  assert.equal(extractAmount('$ 1,200.50'), 1200.5);
+});
+
+test('mergeByPosition מסמן עסקה במטבע זר', () => {
+  const nameLines = [
+    { text: '€ 45.00        Amazon DE', y: 100 },
+    { text: '20.7.2026', y: 130 },
+    { text: '₪ 30.00        שופרסל', y: 300 },
+  ];
+  const amountLines = [
+    { text: '€ 45.00', y: 100 },
+    { text: '30.00', y: 300 },
+  ];
+  const rows = mergeByPosition(nameLines, amountLines, TODAY);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].currency, 'EUR');
+  assert.equal(rows[0].amount, 45);
+  assert.equal(rows[1].currency, 'ILS');
+});
+
 test('parseTransactions מחזיר רשימה ריקה לטקסט ללא סכומים', () => {
   assert.deepEqual(parseTransactions('שלום עולם\nאין כאן כלום', TODAY), []);
   assert.deepEqual(parseTransactions('', TODAY), []);
@@ -177,6 +237,17 @@ test('canonicalCategory מזהה בתי עסק מוכרים', () => {
   assert.equal(canonicalCategory('ZARA HOME'), 'קניות');
   assert.equal(canonicalCategory('סופר פארם'), 'בריאות');
   assert.equal(canonicalCategory('עסק אלמוני כלשהו'), null);
+});
+
+test('canonicalCategory מזהה תעתיק לטיני של בתי עסק ישראליים', () => {
+  // הארנק מציג שמות ישראליים באנגלית, ולכן נדרש תעתיק ולא רק עברית
+  assert.equal(canonicalCategory('Supersal Dil'), 'מזון וסופר');
+  assert.equal(canonicalCategory('Shuk Hayir'), 'מזון וסופר');
+  assert.equal(canonicalCategory('Rami Levy'), 'מזון וסופר');
+  assert.equal(canonicalCategory('Bella Market'), 'מזון וסופר');
+  assert.equal(canonicalCategory('פז מנחם - Yellow'), 'תחבורה ודלק');
+  assert.equal(canonicalCategory('Aroma TLV'), 'בילויים');
+  assert.equal(canonicalCategory('Super-Pharm'), 'בריאות');
 });
 
 test('canonicalCategory מעדיף התאמה ספציפית יותר', () => {

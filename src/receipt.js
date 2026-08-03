@@ -68,19 +68,35 @@ export function extractAmount(line) {
   const cleaned = stripBidi(line);
 
   // סכום אחרי סימן המטבע: לוקחים את כל רצף הספרות/רווחים/נקודות שאחריו
-  let m = cleaned.match(/(?:₪|ils|nis)\s*([\d][\d\s,.]*)/i);
+  let m = cleaned.match(/(?:₪|€|\$|£|ils|nis|eur|usd|gbp)\s*([\d][\d\s,.]*)/i);
   if (m) {
     const n = digitsToNumber(m[1].replace(/[.,]\s*$/, ''));
     if (n != null) return n;
   }
 
   // סכום לפני סימן המטבע
-  m = cleaned.match(/([\d][\d\s,.]*?)\s*(?:₪|ils|nis|ש["׳']?ח)/i);
+  m = cleaned.match(/([\d][\d\s,.]*?)\s*(?:₪|€|\$|£|ils|nis|eur|usd|gbp|ש["׳']?ח)/i);
   if (m) {
     const n = digitsToNumber(m[1]);
     if (n != null) return n;
   }
 
+  return null;
+}
+
+// סכום מתוך שורה של מעבר ה-OCR הספרתי. שם אין הקשר, ולכן הכלל מחמיר:
+// שתי ספרות עשרוניות (כמקובל בתצוגת עסקאות), או מספר שלם לצד סימן מטבע.
+export function extractAmountFromDigitLine(line) {
+  const s = stripBidi(line);
+  const dec = s.match(/(?<![\d.,])(\d{1,6})[.,](\d{2})(?![.,]?\d)/);
+  if (dec) return Number(`${dec[1]}.${dec[2]}`);
+  if (CURRENCY_RE.test(s)) {
+    const whole = s.match(/(?<![\d.,])(\d{1,6})(?![\d.,])/);
+    if (whole) {
+      const n = Number(whole[1]);
+      if (n > 0) return n;
+    }
+  }
   return null;
 }
 
@@ -171,7 +187,16 @@ function cleanMerchant(line) {
     .slice(0, 60);
 }
 
-const CURRENCY_RE = /₪|ils|nis|ש["׳']?ח/i;
+const CURRENCY_RE = /₪|€|\$|£|ils|nis|eur|usd|gbp|ש["׳']?ח/i;
+
+// זיהוי המטבע לפי הסימן שבשורה. ברירת המחדל: שקל.
+export function detectCurrency(line) {
+  const s = stripBidi(line);
+  if (/€|\beur\b/i.test(s)) return 'EUR';
+  if (/\$|\busd\b/i.test(s)) return 'USD';
+  if (/£|\bgbp\b/i.test(s)) return 'GBP';
+  return 'ILS';
+}
 
 // מנתח טקסט OCR שלם ומחזיר רשימת עסקאות מועמדות.
 // כל עסקה: { merchant, amount, date }
@@ -248,6 +273,60 @@ export function extractOrderedAmounts(text) {
 //   amountsText - אנגלית בלבד עם רשימת תווים ספרתית: נותן סכומים אמינים
 // המודל העברי פוגע קשות בזיהוי ספרות, ולכן הסכומים נלקחים רק מהמעבר הספרתי.
 // השיוך נעשה לפי סדר, כי רשימת עסקאות היא רשימה אנכית אחידה.
+// מיזוג לפי מיקום אנכי - הדרך האמינה.
+//   nameLines   - [{ text, y }] ממעבר heb+eng
+//   amountLines - [{ text, y }] ממעבר eng+ספרות
+// כל סכום משויך לשורת השם שנמצאת באותו גובה, ולא לפי סדר. כך השמטה של
+// סימן ₪ באחת השורות (קורה ל-OCR) לא גורמת להזזת כל הסכומים.
+export function mergeByPosition(nameLines, amountLines, today = new Date()) {
+  const amounts = (amountLines ?? [])
+    .map((l) => ({ amount: extractAmountFromDigitLine(l.text), y: l.y, text: l.text }))
+    .filter((a) => a.amount != null && a.amount > 0)
+    .sort((a, b) => a.y - b.y);
+  if (!amounts.length) return [];
+
+  const names = (nameLines ?? []).map((l) => ({ text: String(l.text ?? ''), y: l.y })).sort((a, b) => a.y - b.y);
+
+  // סובלנות אנכית: חצי מהמרווח האופייני בין עסקאות (ולפחות 12 פיקסלים)
+  const gaps = amounts.slice(1).map((a, i) => a.y - amounts[i].y);
+  const typicalGap = gaps.length ? gaps.sort((x, y) => x - y)[Math.floor(gaps.length / 2)] : 60;
+  const tolerance = Math.max(12, Math.round(typicalGap * 0.45));
+
+  return amounts.map((a, idx) => {
+    const nextY = amounts[idx + 1]?.y ?? Infinity;
+
+    // שם בית העסק: שורת השמות הקרובה ביותר בגובה
+    let merchant = '';
+    let bestDist = Infinity;
+    for (const n of names) {
+      const dist = Math.abs(n.y - a.y);
+      if (dist > tolerance || dist >= bestDist) continue;
+      const cand = cleanMerchant(n.text);
+      if (!looksLikeMerchant(cand)) continue;
+      merchant = cand;
+      bestDist = dist;
+    }
+
+    // תאריך: בשורות שמתחת לעסקה, עד לעסקה הבאה
+    let date = null;
+    for (const n of names) {
+      if (n.y < a.y - tolerance || n.y >= nextY) continue;
+      const d = extractDate(n.text, today);
+      if (d) {
+        date = d;
+        break;
+      }
+    }
+
+    // מטבע: נלקח משורת הסכום, ואם אין - משורת השם באותו גובה
+    const nearName = names.find((n) => Math.abs(n.y - a.y) <= tolerance);
+    const currency =
+      detectCurrency(a.text) !== 'ILS' ? detectCurrency(a.text) : detectCurrency(nearName?.text ?? '');
+
+    return { merchant, amount: a.amount, date, currency };
+  });
+}
+
 export function mergeTwoPass(namesText, amountsText, today = new Date()) {
   const base = parseTransactions(namesText, today, { anchorOnCurrency: true });
   const amounts = extractOrderedAmounts(amountsText);

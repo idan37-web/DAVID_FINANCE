@@ -464,6 +464,7 @@ button { font: inherit; cursor: pointer; border: none; }
 .scan-tag.manual { background: #f4e8cf; color: #8a6d1f; }
 .scan-date, .scan-warn { font-size: 0.7rem; color: var(--muted); align-self: center; }
 .scan-warn { color: #a3762a; }
+.scan-warn.fx { color: #a34327; font-weight: 700; }
 .scan-cat { font-size: 0.85rem; padding: 8px 10px; }
 
 /* ----- Toast ----- */

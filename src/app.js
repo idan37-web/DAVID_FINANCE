@@ -2,7 +2,7 @@ import express from 'express';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { weekStart, weekEnd, addDays, isValidDateStr } from './week.js';
-import { parseTransactions, mergeTwoPass } from './receipt.js';
+import { parseTransactions, mergeTwoPass, mergeByPosition } from './receipt.js';
 import { guessCategory, categoryIcon } from './merchants.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -267,7 +267,13 @@ export function createApp(db) {
     const text = String(req.body?.text ?? '');
     // amountsText מגיע ממעבר OCR נפרד (ספרות בלבד) שמדויק הרבה יותר לסכומים.
     const amountsText = String(req.body?.amountsText ?? '');
-    if (!text.trim()) return res.status(400).json({ error: 'לא זוהה טקסט בתמונה' });
+    // הצורה המועדפת: שורות עם מיקום אנכי משני המעברים, לשיוך לפי מיקום.
+    const nameLines = Array.isArray(req.body?.nameLines) ? req.body.nameLines : null;
+    const amountLines = Array.isArray(req.body?.amountLines) ? req.body.amountLines : null;
+
+    if (!text.trim() && !amountLines?.length) {
+      return res.status(400).json({ error: 'לא זוהה טקסט בתמונה' });
+    }
 
     const categories = (await db.all('SELECT id, name FROM categories ORDER BY name')).map((c) => ({
       ...c,
@@ -275,9 +281,14 @@ export function createApp(db) {
     }));
     const current = weekStart();
 
-    const parsed = amountsText.trim()
-      ? mergeTwoPass(text, amountsText)
-      : parseTransactions(text);
+    let parsed;
+    if (amountLines?.length) {
+      parsed = mergeByPosition(nameLines ?? [], amountLines);
+    } else if (amountsText.trim()) {
+      parsed = mergeTwoPass(text, amountsText);
+    } else {
+      parsed = parseTransactions(text);
+    }
 
     const items = parsed
       .filter((t) => Number.isFinite(t.amount) && t.amount > 0)
@@ -289,6 +300,9 @@ export function createApp(db) {
           date: t.date,
           // הוצאה נרשמת תמיד לשבוע הנוכחי; מסמנים אם התאריך שייך לשבוע אחר.
           outsideCurrentWeek: t.date ? weekStart(new Date(`${t.date}T12:00:00`)) !== current : false,
+          // מטבע זר: הסכום נקלט כפי שהוא, והמשתמש מתבקש להזין את החיוב בשקלים.
+          currency: t.currency ?? 'ILS',
+          foreignCurrency: (t.currency ?? 'ILS') !== 'ILS',
           category_id: category?.id ?? null,
           category_name: category?.name ?? null,
           category_icon: category?.icon ?? null,

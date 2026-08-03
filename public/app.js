@@ -721,6 +721,20 @@ function preprocessImage(file) {
   });
 }
 
+// שולף את שורות הטקסט עם מרכז הגובה שלהן, לשיוך סכום לשם לפי מיקום.
+function linesWithPosition(data) {
+  const out = [];
+  for (const block of data?.blocks ?? []) {
+    for (const para of block.paragraphs ?? []) {
+      for (const line of para.lines ?? []) {
+        const text = String(line.text ?? '').trim();
+        if (text && line.bbox) out.push({ text, y: Math.round((line.bbox.y0 + line.bbox.y1) / 2) });
+      }
+    }
+  }
+  return out;
+}
+
 function loadTesseract() {
   if (window.Tesseract) return Promise.resolve(window.Tesseract);
   if (tesseractLoading) return tesseractLoading;
@@ -815,22 +829,32 @@ $('#scan-input').addEventListener('change', async (e) => {
     // המודל העברי פוגע קשות בזיהוי ספרות (נמדד: 2/10 מול 10/10),
     // ולכן הסכומים נלקחים אך ורק מהמעבר הספרתי.
     scanStatus('קורא שמות בתי עסק…', 0.2);
-    const namesRes = await Tesseract.recognize(prepared, 'heb+eng', {
-      logger: (m) => {
-        if (m.status === 'recognizing text') scanStatus('קורא שמות בתי עסק…', 0.2 + m.progress * 0.35);
+    const namesRes = await Tesseract.recognize(
+      prepared,
+      'heb+eng',
+      {
+        logger: (m) => {
+          if (m.status === 'recognizing text') scanStatus('קורא שמות בתי עסק…', 0.2 + m.progress * 0.35);
+        },
+        tessedit_pageseg_mode: '6',
+        preserve_interword_spaces: '1',
       },
-      tessedit_pageseg_mode: '6',
-      preserve_interword_spaces: '1',
-    });
+      { blocks: true, text: true }
+    );
 
     scanStatus('קורא סכומים…', 0.58);
-    const amountsRes = await Tesseract.recognize(prepared, 'eng', {
-      logger: (m) => {
-        if (m.status === 'recognizing text') scanStatus('קורא סכומים…', 0.58 + m.progress * 0.35);
+    const amountsRes = await Tesseract.recognize(
+      prepared,
+      'eng',
+      {
+        logger: (m) => {
+          if (m.status === 'recognizing text') scanStatus('קורא סכומים…', 0.58 + m.progress * 0.35);
+        },
+        tessedit_pageseg_mode: '6',
+        tessedit_char_whitelist: '0123456789.,₪€$£ ',
       },
-      tessedit_pageseg_mode: '6',
-      tessedit_char_whitelist: '0123456789.,₪ ',
-    });
+      { blocks: true, text: true }
+    );
 
     scanStatus('מנתח עסקאות…', 0.95);
     const result = await api('/api/receipt/parse', {
@@ -838,6 +862,9 @@ $('#scan-input').addEventListener('change', async (e) => {
       body: JSON.stringify({
         text: namesRes?.data?.text ?? '',
         amountsText: amountsRes?.data?.text ?? '',
+        // שורות עם מיקום אנכי - מאפשרות שיוך סכום לשם לפי מיקום ולא לפי סדר
+        nameLines: linesWithPosition(namesRes?.data),
+        amountLines: linesWithPosition(amountsRes?.data),
       }),
     });
 
@@ -891,11 +918,14 @@ function renderScanResults() {
         : it.date
           ? `<span class="scan-date">${esc(it.date)}</span>`
           : '';
+      const fx = it.foreignCurrency
+        ? `<span class="scan-warn fx" title="הזינו את הסכום שחויב בשקלים">💱 ${esc(it.currency)} — עדכנו לסכום בשקלים</span>`
+        : '';
       const guessTag = it.matched
         ? '<span class="scan-tag ok">זוהתה אוטומטית</span>'
         : '<span class="scan-tag manual">בחרו קטגוריה</span>';
       return `
-      <div class="scan-row ${it.matched ? '' : 'needs-attention'}">
+      <div class="scan-row ${it.matched && !it.foreignCurrency ? '' : 'needs-attention'}">
         <label class="scan-check">
           <input type="checkbox" data-scan-i="${i}" checked />
         </label>
@@ -906,7 +936,7 @@ function renderScanResults() {
             <input class="scan-amount-in" type="number" inputmode="decimal" min="0.01" step="0.01"
                    value="${it.amount}" data-scan-amount="${i}" />
           </div>
-          <div class="scan-line2">${guessTag}${warn}</div>
+          <div class="scan-line2">${guessTag}${fx}${warn}</div>
           <select class="scan-cat" data-scan-cat="${i}">${catOptions(it.category_id)}</select>
         </div>
       </div>`;

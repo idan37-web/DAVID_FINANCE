@@ -9,6 +9,10 @@ const MERCHANT_KEYWORDS = {
     'סופר', 'מכולת', 'פרש מרקט', 'סטופ מרקט', 'am:pm', 'ampm', 'טיב', 'חצי חינם',
     'קימת', 'מחסני השוק', 'קופיקס', 'shufersal', 'victory', 'tiv taam', 'market',
     'מאפה', 'מאפיית', 'קצביית', 'קצבייה', 'ירקות', 'פירות', 'דליקטס', 'קונדיטוריה',
+    // תעתיק לטיני - כך מופיעים בתי עסק ישראליים בארנק Apple Pay
+    'supersal', 'shufersal', 'rami levy', 'ramy levy', 'yohananof', 'yochananof',
+    'tiv taam', 'osher ad', 'yeinot bitan', 'hatzi hinam', 'mega', 'shuk', 'makolet',
+    'super ', 'minimarket', 'mini market', 'grocery', 'bakery', 'konditoria',
   ],
   'תחבורה ודלק': [
     'פז', 'דלק', 'סונול', 'דור אלון', 'טן ', 'yellow', 'מנטה', 'alonit', 'אלונית',
@@ -16,6 +20,8 @@ const MERCHANT_KEYWORDS = {
     'מונית', 'גט טקסי', 'gett', 'uber', 'אובר', 'yango', 'יאנגו', 'bubble',
     'חניון', 'פנגו', 'pango', 'סלופארק', 'cellopark', 'אוטותל', 'car2go', 'ווי דרייב',
     'paz', 'sonol', 'delek', 'parking', 'טסט', 'מוסך', 'צמיג',
+    'paz ', 'yellow', 'dor alon', 'ten ', 'rav kav', 'egged', 'israel railways',
+    'monit', 'taxi', 'hanyon', 'garage', 'tire',
   ],
   'בילויים': [
     'קפה', 'cafe', 'coffee', 'ארומה', 'לנדוור', 'קפה קפה', 'גרג', 'רולדין', 'ביגה',
@@ -24,6 +30,8 @@ const MERCHANT_KEYWORDS = {
     'מקדונלד', 'mcdonald', 'בורגראנץ', 'קפוצינו', 'על האש', 'גלידה', 'גלידריה',
     'סינמה', 'יס פלאנט', 'רב חן', 'קולנוע', 'תיאטרון', 'הופעה', 'כרטיסים',
     'wolt', 'וולט', '10bis', 'תן ביס', 'מישלוח', 'משלוח',
+    'aroma', 'landwer', 'cofix', 'greg', 'roladin', 'restaurant', 'bistro',
+    'falafel', 'hummus', 'shawarma', 'shipudei', 'kafe', 'espresso', 'bar ',
   ],
   'קניות': [
     'זארה', 'zara', 'קסטרו', 'castro', 'פוקס', 'fox', 'גולף', 'golf', 'רנואר',
@@ -37,6 +45,7 @@ const MERCHANT_KEYWORDS = {
   'בריאות': [
     'סופר פארם', 'super-pharm', 'superpharm', 'ניו פארם', 'be פארם', 'בי פארם',
     'פארם', 'pharm', 'בית מרקחת', 'מרקחת', 'כללית', 'מכבי', 'מאוחדת', 'לאומית',
+    'clalit', 'maccabi', 'meuhedet', 'leumit', 'dentist', 'optic', 'clinic',
     'קופת חולים', 'מרפאה', 'רופא', 'ד"ר', 'שיניים', 'אופטיק', 'אופטיקה', 'משקפיים',
     'מעבדה', 'בדיקות', 'פיזיותרפיה', 'תרופות',
   ],
