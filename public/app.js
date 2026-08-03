@@ -914,10 +914,8 @@ function renderScanResults() {
   $('#scan-rows').innerHTML = scanItems
     .map((it, i) => {
       const warn = it.outsideCurrentWeek
-        ? `<span class="scan-warn" title="ההוצאה תירשם לשבוע הנוכחי">📅 ${esc(it.date)} — מחוץ לשבוע הנוכחי</span>`
-        : it.date
-          ? `<span class="scan-date">${esc(it.date)}</span>`
-          : '';
+        ? `<span class="scan-warn" title="ההוצאה תירשם לשבוע שבו בוצעה">📅 תירשם לשבוע קודם</span>`
+        : '';
       const fx = it.foreignCurrency
         ? `<span class="scan-warn fx" title="הזינו את הסכום שחויב בשקלים">💱 ${esc(it.currency)} — עדכנו לסכום בשקלים</span>`
         : '';
@@ -937,7 +935,11 @@ function renderScanResults() {
                    value="${it.amount}" data-scan-amount="${i}" />
           </div>
           <div class="scan-line2">${guessTag}${fx}${warn}</div>
-          <select class="scan-cat" data-scan-cat="${i}">${catOptions(it.category_id)}</select>
+          <div class="scan-line3">
+            <select class="scan-cat" data-scan-cat="${i}">${catOptions(it.category_id)}</select>
+            <input class="scan-date-in" type="date" value="${esc(it.date ?? '')}" max="${todayStr()}"
+                   title="תאריך העסקה — קובע לאיזה שבוע היא תירשם" data-scan-date="${i}" />
+          </div>
         </div>
       </div>`;
     })
@@ -970,6 +972,8 @@ $('#scan-confirm').addEventListener('click', async () => {
       amount,
       category_id: Number(document.querySelector(`[data-scan-cat="${i}"]`).value),
       note: document.querySelector(`[data-scan-name="${i}"]`).value.trim(),
+      // התאריך קובע לאיזה שבוע ההוצאה תירשם
+      date: document.querySelector(`[data-scan-date="${i}"]`).value || null,
     });
   });
 
@@ -992,7 +996,12 @@ $('#scan-confirm').addEventListener('click', async () => {
     closeScanModal();
     scrollToTotalsThen(() => {
       loadState();
-      toast(`נוספו ${r.added} הוצאות ✓`);
+      // חלק מההוצאות עשויות להיכנס לשבועות קודמים ולכן לא יופיעו כאן
+      toast(
+        r.pastWeeks
+          ? `נוספו ${r.added} הוצאות ✓ (${r.pastWeeks} לשבועות קודמים — ראו בארכיון)`
+          : `נוספו ${r.added} הוצאות ✓`
+      );
     });
   } catch (ex) {
     err.textContent = ex.message;
@@ -1025,6 +1034,12 @@ function iconFor(categoryName) {
   const c = state.data?.categories?.find((x) => x.name === categoryName);
   return esc(c?.icon || '🏷️');
 }
+// תאריך היום בפורמט YYYY-MM-DD (לפי אזור הזמן המקומי, לא UTC)
+function todayStr() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
 function formatDate(iso) {
   return new Date(`${iso}T00:00:00`).toLocaleDateString('he-IL', { day: 'numeric', month: 'numeric' });
 }

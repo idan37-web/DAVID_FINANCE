@@ -392,6 +392,81 @@ test('הוספה מרוכזת של הוצאות מהסריקה', async () => {
   }
 });
 
+test('הוצאה סרוקה נרשמת לשבוע שבו בוצעה, לא לשבוע הנוכחי', async () => {
+  const app = await boot();
+  try {
+    const { body: init } = await app.call('/api/state');
+    const cat = init.categories[0].id;
+    const cur = weekStart();
+    const lastWeek = addDays(cur, -7);
+    const twoWeeksAgo = addDays(cur, -14);
+
+    const r = await app.call('/api/expenses/bulk', {
+      method: 'POST',
+      body: JSON.stringify({
+        user_id: 1,
+        items: [
+          { amount: 100, category_id: cat, note: 'השבוע', date: cur },
+          { amount: 50, category_id: cat, note: 'שבוע שעבר', date: lastWeek },
+          { amount: 25, category_id: cat, note: 'לפני שבועיים', date: twoWeeksAgo },
+          { amount: 10, category_id: cat, note: 'בלי תאריך' },
+        ],
+      }),
+    });
+    assert.equal(r.status, 201);
+    assert.equal(r.body.added, 4);
+    assert.equal(r.body.pastWeeks, 2, 'שתי הוצאות נכנסו לשבועות קודמים');
+
+    // השבוע הנוכחי: רק ההוצאה של השבוע + זו בלי תאריך
+    const { body: now } = await app.call('/api/state');
+    assert.equal(now.household.spent, 110);
+    assert.deepEqual(
+      now.expenses.map((e) => e.note).sort(),
+      ['בלי תאריך', 'השבוע']
+    );
+
+    // שבוע שעבר
+    const { body: prev } = await app.call(`/api/state?week=${lastWeek}`);
+    assert.equal(prev.household.spent, 50);
+    assert.equal(prev.expenses[0].note, 'שבוע שעבר');
+    // מועד העסקה משתקף גם בפירוט
+    assert.ok(prev.expenses[0].created_at.startsWith(lastWeek));
+
+    // לפני שבועיים
+    const { body: older } = await app.call(`/api/state?week=${twoWeeksAgo}`);
+    assert.equal(older.household.spent, 25);
+  } finally {
+    await app.close();
+  }
+});
+
+test('תאריך עתידי או לא תקין נופל לשבוע הנוכחי', async () => {
+  const app = await boot();
+  try {
+    const { body: init } = await app.call('/api/state');
+    const cat = init.categories[0].id;
+    const future = addDays(weekStart(), 21);
+
+    const r = await app.call('/api/expenses/bulk', {
+      method: 'POST',
+      body: JSON.stringify({
+        user_id: 1,
+        items: [
+          { amount: 30, category_id: cat, note: 'עתידי', date: future },
+          { amount: 20, category_id: cat, note: 'זבל', date: 'לא-תאריך' },
+        ],
+      }),
+    });
+    assert.equal(r.status, 201);
+    assert.equal(r.body.pastWeeks, 0);
+
+    const { body } = await app.call('/api/state');
+    assert.equal(body.household.spent, 50, 'שתיהן בשבוע הנוכחי');
+  } finally {
+    await app.close();
+  }
+});
+
 test('הוספה מרוכזת: קלט לא תקין נדחה', async () => {
   const app = await boot();
   try {

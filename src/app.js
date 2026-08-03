@@ -323,24 +323,57 @@ export function createApp(db) {
       return res.status(400).json({ error: 'משתמש לא קיים' });
     }
 
-    const week = weekStart();
+    const currentWeek = weekStart();
+    // תאריך עתידי אינו הגיוני לעסקה שכבר בוצעה - נרשם לשבוע הנוכחי.
+    const today = new Date().toISOString().slice(0, 10);
+
     let added = 0;
+    const weeks = new Set();
     for (const item of items) {
       const amount = Number(item?.amount);
       if (!Number.isFinite(amount) || amount <= 0) continue;
       if (!(await db.get('SELECT id FROM categories WHERE id = ?', [item?.category_id ?? null]))) {
         continue;
       }
-      await db.run(
-        'INSERT INTO expenses (user_id, category_id, amount, note, week_start) VALUES (?, ?, ?, ?, ?)',
-        [userId, item.category_id, round2(amount), String(item?.note ?? '').trim().slice(0, 200), week]
-      );
+
+      // ההוצאה משויכת לשבוע שבו היא באמת בוצעה, לפי התאריך שנסרק.
+      const date = isValidDateStr(item?.date) && item.date <= today ? item.date : null;
+      const week = date ? weekStart(new Date(`${date}T12:00:00Z`)) : currentWeek;
+      // created_at משקף את מועד העסקה, כדי שהפירוט והדוחות יציגו אותו נכון
+      const createdAt = date ? `${date} 12:00:00` : null;
+
+      if (createdAt) {
+        await db.run(
+          `INSERT INTO expenses (user_id, category_id, amount, note, week_start, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+          [
+            userId,
+            item.category_id,
+            round2(amount),
+            String(item?.note ?? '').trim().slice(0, 200),
+            week,
+            createdAt,
+          ]
+        );
+      } else {
+        await db.run(
+          'INSERT INTO expenses (user_id, category_id, amount, note, week_start) VALUES (?, ?, ?, ?, ?)',
+          [userId, item.category_id, round2(amount), String(item?.note ?? '').trim().slice(0, 200), week]
+        );
+      }
+      weeks.add(week);
       added += 1;
     }
 
     if (!added) return res.status(400).json({ error: 'אף הוצאה לא הייתה תקינה' });
     broadcast();
-    res.status(201).json({ added });
+    // מדווחים לכמה שבועות קודמים נכנסו הוצאות, כדי שהמשתמש יבין
+    // למה חלקן לא מופיעות במסך השבוע הנוכחי.
+    res.status(201).json({
+      added,
+      weeks: [...weeks].sort(),
+      pastWeeks: [...weeks].filter((w) => w !== currentWeek).length,
+    });
   }));
 
   // מחיקת הוצאה (תיקון טעות הקלדה).

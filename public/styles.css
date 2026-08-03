@@ -465,7 +465,12 @@ button { font: inherit; cursor: pointer; border: none; }
 .scan-date, .scan-warn { font-size: 0.7rem; color: var(--muted); align-self: center; }
 .scan-warn { color: #a3762a; }
 .scan-warn.fx { color: #a34327; font-weight: 700; }
-.scan-cat { font-size: 0.85rem; padding: 8px 10px; }
+.scan-line3 { display: flex; gap: 8px; }
+.scan-cat { font-size: 0.85rem; padding: 8px 10px; flex: 1; min-width: 0; }
+.scan-date-in {
+  font-size: 0.8rem; padding: 8px; width: 132px; flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
+}
 
 /* ----- Toast ----- */
 .toast {
